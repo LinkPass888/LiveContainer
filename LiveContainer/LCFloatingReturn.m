@@ -112,11 +112,13 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     return NO;
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    // Only the button (a descendant of the root view) may claim touches;
-    // the window and root view themselves must not.
-    if (!hit || hit == self || hit == self.rootViewController.view) return nil;
-    return hit;
+    // Ask the root host view directly instead of super: UIWindow's own
+    // hitTest can claim touches through container views UIKit inserts
+    // around the root view controller (seen on iPad), swallowing every
+    // touch outside the button. The host view only returns the button.
+    UIView *root = self.rootViewController.view;
+    if (!root) return nil;
+    return [root hitTest:[self convertPoint:point toView:root] withEvent:event];
 }
 @end
 
