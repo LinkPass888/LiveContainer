@@ -19,6 +19,11 @@
 - **独立版** `LiveContainer.ipa`
 - **整合版** `LiveContainer+SideStore.ipa`（内置 SideStore）
 
+也可以添加软件源，在 AltStore / SideStore 里直接更新：
+
+- **LP's Source**（独立版）：https://linkpass888.github.io/Sideload/source.json
+- **LP's Source +SideStore**（整合版）：https://linkpass888.github.io/Sideload/source-ss.json
+
 ## 与上游的区别
 
 - 主页主屏幕式网格，长按图标菜单，可自由摆放
