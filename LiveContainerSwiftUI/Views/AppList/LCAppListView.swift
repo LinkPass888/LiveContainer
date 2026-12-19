@@ -708,6 +708,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     gridCell(for: app)
                 } else {
                     LCAppSkeletonGridCell(iconSize: gridIconSize)
+                        .onTapGesture {
+                            Task { await authenticateUser() }
+                        }
                 }
             }
             .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
@@ -838,9 +841,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             .padding(.horizontal, 20)
                             .padding(.top, 24)
                             .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
-                            .onTapGestureIf(!sharedModel.isHiddenAppUnlocked) {
-                                Task { await authenticateUser() }
-                            }
                         }
 
                         let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
