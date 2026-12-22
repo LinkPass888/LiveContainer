@@ -356,23 +356,24 @@ final class AltStoreSourcesViewModel: ObservableObject {
         // Decoding every cached source synchronously on the main
         // thread froze the first switch to this tab; decode off
         // main and publish the filled list once.
-        let urls = sources.map { $0.url }
-        Task.detached(priority: .userInitiated) { [weak self] in
-            var decoded: [URL: AltStoreSource] = [:]
-            for url in urls {
-                if let data = self?.cachedData(for: url),
-                   let cachedSource = try? AltStoreSourceLoader.decode(from: data, baseURL: url) {
-                    decoded[url] = cachedSource
-                }
-            }
-            guard !decoded.isEmpty else { return }
-            await MainActor.run {
-                guard let self else { return }
-                for index in self.sources.indices {
-                    if let cachedSource = decoded[self.sources[index].url],
-                       self.sources[index].source == nil {
-                        self.sources[index].source = cachedSource
+        let cached: [(URL, Data)] = sources.compactMap { item in
+            cachedData(for: item.url).map { (item.url, $0) }
+        }
+        Task { [weak self] in
+            let decoded = await Task.detached(priority: .userInitiated) {
+                var result: [URL: AltStoreSource] = [:]
+                for (url, data) in cached {
+                    if let cachedSource = try? AltStoreSourceLoader.decode(from: data, baseURL: url) {
+                        result[url] = cachedSource
                     }
+                }
+                return result
+            }.value
+            guard let self, !decoded.isEmpty else { return }
+            for index in self.sources.indices {
+                if let cachedSource = decoded[self.sources[index].url],
+                   self.sources[index].source == nil {
+                    self.sources[index].source = cachedSource
                 }
             }
         }
@@ -705,54 +706,7 @@ struct LCSourcesView: View {
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else if displayMode != .grouped {
-                    // Computed once per body pass: each access
-                    // rebuilds and re-sorts the flat list and
-                    // re-judges every app's install state.
-                    let updatable = updatableEntries
-                    let displayed = displayedFlatEntries(updatable: updatable)
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
-                            // In "all apps" mode the updates sit at
-                            // the top as one expandable banner, like
-                            // a source row; tapping expands the full
-                            // update list above the flat list. The
-                            // updatable mode itself needs no banner.
-                            if displayMode == .allApps && !updatable.isEmpty {
-                                // Banner and its expanded entries
-                                // share one container so the block
-                                // reads as separate from the flat
-                                // list below it.
-                                VStack(spacing: 12) {
-                                    updatableBanner(count: updatable.count)
-                                    if isUpdatableExpanded || isFiltering {
-                                        ForEach(updatable, id: \.pinnedId) { entry in
-                                            flatEntryRow(entry, horizontalPadding: false)
-                                        }
-                                    }
-                                }
-                                .padding(12)
-                                .background {
-                                    RoundedRectangle(cornerSize: CGSize(width: 28, height: 28))
-                                        .fill(Color(uiColor: .tertiarySystemFill).opacity(0.5))
-                                }
-                                .padding(.horizontal)
-                            }
-
-                            ForEach(displayed) { entry in
-                                flatEntryRow(entry)
-                            }
-
-                            if displayed.isEmpty && updatable.isEmpty {
-                                if displayMode == .updatable && !isFiltering {
-                                    noUpdatesView
-                                } else {
-                                    noAppsView
-                                }
-                            }
-                        }
-                        .padding(.vertical)
-                    }
-                    .softTopScrollEdge()
+                    flatList
                 } else {
                     groupedList
                 }
@@ -915,6 +869,57 @@ struct LCSourcesView: View {
                 viewModel.loadSourcesIfNeeded()
             }
         }
+    }
+
+    /// Flat ("all apps" / updatable) list. Entries are computed
+    /// once here: each access otherwise rebuilds and re-sorts
+    /// the flat list and re-judges every app's install state.
+    private var flatList: some View {
+        let updatable = updatableEntries
+        let displayed = displayedFlatEntries(updatable: updatable)
+        return     ScrollView {
+        LazyVStack(spacing: 12) {
+            // In "all apps" mode the updates sit at
+            // the top as one expandable banner, like
+            // a source row; tapping expands the full
+            // update list above the flat list. The
+            // updatable mode itself needs no banner.
+            if displayMode == .allApps && !updatable.isEmpty {
+                // Banner and its expanded entries
+                // share one container so the block
+                // reads as separate from the flat
+                // list below it.
+                VStack(spacing: 12) {
+                    updatableBanner(count: updatable.count)
+                    if isUpdatableExpanded || isFiltering {
+                        ForEach(updatable, id: \.pinnedId) { entry in
+                            flatEntryRow(entry, horizontalPadding: false)
+                        }
+                    }
+                }
+                .padding(12)
+                .background {
+                    RoundedRectangle(cornerSize: CGSize(width: 28, height: 28))
+                        .fill(Color(uiColor: .tertiarySystemFill).opacity(0.5))
+                }
+                .padding(.horizontal)
+            }
+
+            ForEach(displayed) { entry in
+                flatEntryRow(entry)
+            }
+
+            if displayed.isEmpty && updatable.isEmpty {
+                if displayMode == .updatable && !isFiltering {
+                    noUpdatesView
+                } else {
+                    noAppsView
+                }
+            }
+        }
+        .padding(.vertical)
+    }
+    .softTopScrollEdge()
     }
 
     /// One flat-list row: source name and release date above the
