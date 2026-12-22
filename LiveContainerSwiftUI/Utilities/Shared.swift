@@ -74,6 +74,10 @@ struct PendingInstall: Equatable {
     var name: String
     var iconURL: URL?
     var bundleId: String?
+    /// relativeBundlePath of the installed copy chosen for
+    /// overwrite, once known. Progress then overlays that app's
+    /// home-screen icon instead of a separate placeholder.
+    var targetFolder: String?
     var phase: Phase = .downloading
     /// Download request not yet picked up by the app list. The
     /// sources tab writes the pending install (with this set) before
@@ -87,6 +91,7 @@ class SharedModel: ObservableObject {
     @Published var selectedTab: LCTabIdentifier = .apps
     @Published var deepLink: URL?
     @Published var pendingInstall: PendingInstall?
+    @Published var updatableSourceAppCount = 0
     
     @Published var isHiddenAppUnlocked = false
     @Published var developerMode = false

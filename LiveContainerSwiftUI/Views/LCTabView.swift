@@ -29,6 +29,7 @@ struct LCTabView: View {
                     .tabItem {
                         Label("lc.tabView.sources".loc, systemImage: "books.vertical")
                     }
+                    .badge(sharedModel.updatableSourceAppCount)
                     .tag(LCTabIdentifier.sources)
             }
             LCAppListView()

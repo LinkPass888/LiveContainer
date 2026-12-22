@@ -102,30 +102,7 @@ private struct LCPendingInstallCell: View {
                 RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                     .fill(Color.black.opacity(0.38))
                     .frame(width: iconSize, height: iconSize)
-                if let ringProgress {
-                    Circle()
-                        .stroke(Color.white.opacity(0.35), lineWidth: 3)
-                        .frame(width: iconSize * 0.52, height: iconSize * 0.52)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(ringProgress))
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .frame(width: iconSize * 0.52, height: iconSize * 0.52)
-                        .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 0.2), value: ringProgress)
-                    // Percentage centered inside the ring; the area
-                    // under the icon shows only the name. The
-                    // indeterminate spinner branch shows no number.
-                    Text("\(Int(ringProgress * 100))%")
-                        .font(.system(size: max(9, iconSize * 0.18), weight: .semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(width: iconSize * 0.52)
-                } else {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
-                }
+                LCInstallProgressRing(progress: ringProgress, iconSize: iconSize)
             }
             .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
             Text(pending.name)
@@ -139,6 +116,38 @@ private struct LCPendingInstallCell: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
+    }
+}
+
+/// Progress ring with the percentage centered inside it, shared by
+/// the install placeholder icon and the overlay on an app being
+/// updated. Nil progress shows an indeterminate spinner instead.
+private struct LCInstallProgressRing: View {
+    let progress: Float?
+    let iconSize: CGFloat
+
+    var body: some View {
+        if let progress {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.35), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: CGFloat(progress))
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.linear(duration: 0.2), value: progress)
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: max(9, iconSize * 0.18), weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: iconSize * 0.52, height: iconSize * 0.52)
+        } else {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(.white)
+        }
     }
 }
 
@@ -341,8 +350,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return slots
     }
 
+    @ViewBuilder
     private func gridCell(for app: LCAppModel) -> some View {
-        LCAppGridCell(
+        let isUpdateTarget = overlayTargetApp == app
+        let cell = ZStack(alignment: .top) {
+            LCAppGridCell(
             model: app,
             delegate: self,
             darkModeIcon: darkModeIcon,
@@ -356,7 +368,40 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 uninstallTarget = app
                 uninstallConfirmPresented = true
             }
-        )
+            )
+            .allowsHitTesting(!isUpdateTarget)
+            if isUpdateTarget, let pending = sharedModel.pendingInstall {
+                // Updating in place, like iOS: dim the original icon
+                // and show progress on it. The overlay swallows taps
+                // so the half-replaced app cannot launch.
+                RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
+                    .fill(Color.black.opacity(0.38))
+                    .frame(width: gridIconSize, height: gridIconSize)
+                LCInstallProgressRing(
+                    progress: pendingRingProgress(pending),
+                    iconSize: gridIconSize
+                )
+                .frame(width: gridIconSize, height: gridIconSize)
+            }
+        }
+        if isUpdateTarget, sharedModel.pendingInstall?.phase == .downloading {
+            cell
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button(role: .destructive) {
+                        downloadHelper.cancel()
+                    } label: {
+                        Label("lc.common.cancel".loc, systemImage: "xmark.circle")
+                    }
+                }
+                .id("pending-install")
+        } else if isUpdateTarget {
+            cell
+                .contentShape(Rectangle())
+                .id("pending-install")
+        } else {
+            cell
+        }
     }
 
     // MARK: - Pending install placeholder
@@ -375,6 +420,84 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return pending
         }
         return nil
+    }
+
+    /// The installed app whose icon carries the progress instead of
+    /// a placeholder: the copy chosen for overwrite once known, or
+    /// — before that — the single same-bundleId copy when default
+    /// overwrite will pick it without asking. Multiple copies (same
+    /// bundleId, folder name suffixed) stay a placeholder until the
+    /// user picks which one to replace; hidden copies never overlay
+    /// (that would reveal where they sit). Only overlays while the
+    /// target is actually in the visible grid.
+    private var overlayTargetApp: LCAppModel? {
+        guard let pending = sharedModel.pendingInstall else {
+            return nil
+        }
+        let target: LCAppModel?
+        if let targetFolder = pending.targetFolder {
+            target = sharedModel.apps.first {
+                $0.appInfo.relativeBundlePath == targetFolder
+            }
+        } else if let bundleId = pending.bundleId,
+                  LCUtils.appGroupUserDefault.bool(forKey: "LCDefaultOverwriteInstall") {
+            let matches = sharedModel.apps.filter {
+                $0.appInfo.bundleIdentifier() == bundleId
+            }
+            target = matches.count == 1 ? matches[0] : nil
+        } else {
+            target = nil
+        }
+        guard let target, filteredApps.contains(where: { $0 == target }) else {
+            return nil
+        }
+        return target
+    }
+
+    /// Pending install shown as its own placeholder icon: whenever
+    /// progress is not overlaying an existing app's icon.
+    private var placeholderPendingInstall: PendingInstall? {
+        guard overlayTargetApp == nil else {
+            return nil
+        }
+        return visiblePendingInstall
+    }
+
+    private func pendingRingProgress(_ pending: PendingInstall) -> Float? {
+        switch pending.phase {
+        case .downloading:
+            let progress = downloadHelper.downloadProgress
+            return progress >= 0 ? min(progress, 1) : nil
+        case .installing:
+            return min(max(installProgressPercentage, 0), 1)
+        case .awaitingChoice:
+            return nil
+        }
+    }
+
+    /// In the compact grid the placeholder sits where the finished
+    /// app will land under the current sort, instead of always at
+    /// the end: newest-first puts it first, alphabetical by name,
+    /// last-launched after the launched apps (a new app has no
+    /// launch date). Nil means append at the end (default and
+    /// custom order, where new apps land last).
+    private func placeholderInsertBeforeApp(_ pending: PendingInstall) -> LCAppModel? {
+        switch sharedAppSortManager.appSortType {
+        case .installationDate:
+            return filteredApps.first
+        case .alphabetical:
+            return filteredApps.first {
+                $0.appInfo.displayName().localizedStandardCompare(pending.name) == .orderedDescending
+            }
+        case .reverseAlphabetical:
+            return filteredApps.first {
+                $0.appInfo.displayName().localizedStandardCompare(pending.name) == .orderedAscending
+            }
+        case .lastLaunched:
+            return filteredApps.first { $0.appInfo.lastLaunched == nil }
+        case .defaultOrder, .custom:
+            return nil
+        }
     }
 
     private func pendingInstallCell(_ pending: PendingInstall) -> some View {
@@ -771,7 +894,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         // The install placeholder takes the first
                         // empty slot — where the new app will land —
                         // or a new slot at the end when there is none.
-                        let pending = visiblePendingInstall
+                        let pending = placeholderPendingInstall
                         let pendingSlotIndex = pending == nil
                             ? nil
                             : (slots.firstIndex(where: { $0 == nil }) ?? slots.count)
@@ -793,11 +916,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 20) {
+                            let pending = placeholderPendingInstall
+                            let insertBefore = pending.flatMap { placeholderInsertBeforeApp($0) }
                             ForEach(filteredApps, id: \.self) { app in
+                                if let pending, let insertBefore, app == insertBefore {
+                                    pendingInstallCell(pending)
+                                }
                                 gridCell(for: app)
                             }
                             .transition(.scale)
-                            if let pending = visiblePendingInstall {
+                            if let pending, insertBefore == nil {
                                 pendingInstallCell(pending)
                             }
                         }
@@ -1479,6 +1607,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
+            if installOptionChosen.isReplace,
+               sharedModel.pendingInstall?.id == pendingId {
+                // Progress moves onto the replaced app's icon for
+                // the rest of the install.
+                sharedModel.pendingInstall?.targetFolder = installOptionChosen.nameOfFolderToInstall
+                sharedModel.pendingInstall?.bundleId = newAppInfo.bundleIdentifier()
+            }
             if installOptionChosen.isReplace {
                 try fm.removeItem(at: outputFolder)
             }

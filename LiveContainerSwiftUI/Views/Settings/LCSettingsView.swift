@@ -97,6 +97,23 @@ struct LCSettingsView: View {
     @State private var isViewAppeared = false
     
     let storeName = LCUtils.getStoreName()
+
+    // Settings alerts must be attached to both the root form and the
+    // pushed installation & signing page: an alert bound to a covered
+    // parent view does not present until the user navigates back.
+    private var settingsAlerts: LCSettingsAlertsModifier {
+        LCSettingsAlertsModifier(
+            errorShow: $errorShow,
+            errorInfo: errorInfo,
+            successShow: $successShow,
+            successInfo: successInfo,
+            certificateImportAlert: certificateImportAlert,
+            certificateRemoveAlert: certificateRemoveAlert,
+            certificateImportFromBuiltInSideStoreAlert: certificateImportFromBuiltInSideStoreAlert,
+            certificateImportFileAlert: certificateImportFileAlert,
+            certificateImportPasswordAlert: certificateImportPasswordAlert
+        )
+    }
     
     init() {
         _certificateDataFound = State(initialValue: LCSharedUtils.certificatePassword() != nil)
@@ -125,6 +142,7 @@ struct LCSettingsView: View {
                             errorInfo = message
                             errorShow = true
                         }
+                        .modifier(settingsAlerts)
                     } label: {
                         categoryRow(
                             title: "lc.settings.homeBackground".loc,
@@ -345,70 +363,7 @@ struct LCSettingsView: View {
             }
             .softTopScrollEdge()
             .navigationBarTitle("lc.tabView.settings".loc)
-            .alert("lc.common.error".loc, isPresented: $errorShow){
-            } message: {
-                Text(errorInfo)
-            }
-            .alert("lc.common.success".loc, isPresented: $successShow){
-            } message: {
-                Text(successInfo)
-            }
-            .alert("lc.settings.importCertificate".loc, isPresented: $certificateImportAlert.show) {
-                Button {
-                    certificateImportAlert.close(result: true)
-                } label: {
-                    Text("lc.common.ok".loc)
-                }
-
-                Button("lc.common.cancel".loc, role: .cancel) {
-                    certificateImportAlert.close(result: false)
-                }
-            } message: {
-                Text("lc.settings.importCertificateDesc".loc)
-            }
-            .alert("lc.settings.removeCertificate".loc, isPresented: $certificateRemoveAlert.show) {
-                Button(role: .destructive) {
-                    certificateRemoveAlert.close(result: true)
-                } label: {
-                    Text("lc.common.ok".loc)
-                }
-
-                Button("lc.common.cancel".loc, role: .cancel) {
-                    certificateRemoveAlert.close(result: false)
-                }
-            } message: {
-                Text("lc.settings.removeCertificateDesc".loc)
-            }
-            .alert("lc.settings.importCertFromBuiltinSideStore".loc, isPresented: $certificateImportFromBuiltInSideStoreAlert.show) {
-                Button {
-                    certificateImportFromBuiltInSideStoreAlert.close(result: true)
-                } label: {
-                    Text("lc.common.ok".loc)
-                }
-                Button("lc.common.cancel".loc, role: .cancel) {
-                    certificateImportFromBuiltInSideStoreAlert.close(result: false)
-                }
-            } message: {
-                Text("lc.settings.importCertFromBuiltinSideStoreDesc".loc)
-            }
-            .betterFileImporter(isPresented: $certificateImportFileAlert.show, types: [.p12], multiple: false, callback: { fileUrls in
-                certificateImportFileAlert.close(result: fileUrls[0])
-            }, onDismiss: {
-                certificateImportFileAlert.close(result: nil)
-            })
-            .textFieldAlert(
-                isPresented: $certificateImportPasswordAlert.show,
-                title: "lc.settings.importCertificateInputPassword".loc,
-                text: $certificateImportPasswordAlert.initVal,
-                placeholder: "",
-                action: { newText in
-                    certificateImportPasswordAlert.close(result: newText)
-                },
-                actionCancel: {_ in
-                    certificateImportPasswordAlert.close(result: nil)
-                    certificateImportPasswordAlert.show = false
-                }
-            )
+            .modifier(settingsAlerts)
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear() {
@@ -566,6 +521,7 @@ struct LCSettingsView: View {
         .softTopScrollEdge()
         .navigationTitle("lc.settings.category.installSigning".loc)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(settingsAlerts)
     }
 
     // MARK: - JIT
@@ -908,5 +864,87 @@ struct LCSettingsView: View {
                 
             }
         }
+    }
+}
+
+// MARK: - Settings alerts
+
+private struct LCSettingsAlertsModifier: ViewModifier {
+    @Binding var errorShow: Bool
+    let errorInfo: String
+    @Binding var successShow: Bool
+    let successInfo: String
+    @ObservedObject var certificateImportAlert: YesNoHelper
+    @ObservedObject var certificateRemoveAlert: YesNoHelper
+    @ObservedObject var certificateImportFromBuiltInSideStoreAlert: YesNoHelper
+    @ObservedObject var certificateImportFileAlert: AlertHelper<URL>
+    @ObservedObject var certificateImportPasswordAlert: InputHelper
+
+    func body(content: Content) -> some View {
+        content
+            .alert("lc.common.error".loc, isPresented: $errorShow){
+            } message: {
+                Text(errorInfo)
+            }
+            .alert("lc.common.success".loc, isPresented: $successShow){
+            } message: {
+                Text(successInfo)
+            }
+            .alert("lc.settings.importCertificate".loc, isPresented: $certificateImportAlert.show) {
+                Button {
+                    certificateImportAlert.close(result: true)
+                } label: {
+                    Text("lc.common.ok".loc)
+                }
+
+                Button("lc.common.cancel".loc, role: .cancel) {
+                    certificateImportAlert.close(result: false)
+                }
+            } message: {
+                Text("lc.settings.importCertificateDesc".loc)
+            }
+            .alert("lc.settings.removeCertificate".loc, isPresented: $certificateRemoveAlert.show) {
+                Button(role: .destructive) {
+                    certificateRemoveAlert.close(result: true)
+                } label: {
+                    Text("lc.common.ok".loc)
+                }
+
+                Button("lc.common.cancel".loc, role: .cancel) {
+                    certificateRemoveAlert.close(result: false)
+                }
+            } message: {
+                Text("lc.settings.removeCertificateDesc".loc)
+            }
+            .alert("lc.settings.importCertFromBuiltinSideStore".loc, isPresented: $certificateImportFromBuiltInSideStoreAlert.show) {
+                Button {
+                    certificateImportFromBuiltInSideStoreAlert.close(result: true)
+                } label: {
+                    Text("lc.common.ok".loc)
+                }
+                Button("lc.common.cancel".loc, role: .cancel) {
+                    certificateImportFromBuiltInSideStoreAlert.close(result: false)
+                }
+            } message: {
+                Text("lc.settings.importCertFromBuiltinSideStoreDesc".loc)
+            }
+            .betterFileImporter(isPresented: $certificateImportFileAlert.show, types: [.p12], multiple: false, callback: { fileUrls in
+                certificateImportFileAlert.close(result: fileUrls[0])
+            }, onDismiss: {
+                certificateImportFileAlert.close(result: nil)
+            })
+            .textFieldAlert(
+                isPresented: $certificateImportPasswordAlert.show,
+                title: "lc.settings.importCertificateInputPassword".loc,
+                text: $certificateImportPasswordAlert.initVal,
+                placeholder: "",
+                action: { newText in
+                    certificateImportPasswordAlert.close(result: newText)
+                },
+                actionCancel: {_ in
+                    certificateImportPasswordAlert.close(result: nil)
+                    certificateImportPasswordAlert.show = false
+                }
+            )
     }
 }

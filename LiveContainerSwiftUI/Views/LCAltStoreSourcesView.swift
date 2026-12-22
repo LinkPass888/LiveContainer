@@ -753,6 +753,12 @@ struct LCSourcesView: View {
                 .hidden()
             )
             .navigationTitle("lc.tabView.sources".loc)
+            .onAppear {
+                sharedModel.updatableSourceAppCount = totalUpdatableCount
+            }
+            .onChange(of: totalUpdatableCount) { count in
+                sharedModel.updatableSourceAppCount = count
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if viewModel.isRefreshingAll {
@@ -864,6 +870,53 @@ struct LCSourcesView: View {
     /// hide from "all" and delete, like RyukSign.
     private var groupedList: some View {
         List {
+            // Updates pinned at the top, listed directly, so they
+            // are visible without opening the display-mode menu.
+            // Absent entirely when nothing can update. The same
+            // apps still appear under their own source below.
+            if !updatableEntries.isEmpty {
+                HStack(spacing: 6) {
+                    Text("lc.sources.displayMode.updatable".loc)
+                        .font(.headline)
+                    Text("\(updatableEntries.count)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(
+                            Capsule()
+                                .fill(Color(uiColor: .tertiarySystemFill))
+                        )
+                    Spacer()
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+
+                ForEach(updatableEntries, id: \.pinnedId) { entry in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.sourceName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
+                        LCSourceAppBanner(
+                            app: entry.app,
+                            source: entry.source,
+                            installState: installState(for: entry.app),
+                            installAction: install(app:),
+                            openAction: openInstalled,
+                            onSelect: {
+                                selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
+                            }
+                        )
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+            }
+
             ForEach(viewModel.sources, id: \.id) { item in
                 AltStoreSourceSectionView(
                     item: item,
@@ -905,6 +958,9 @@ struct LCSourcesView: View {
         let source: AltStoreSource
 
         var id: UUID { app.id }
+        /// Distinct row identity for the pinned updates section,
+        /// where the same app also appears under its source.
+        var pinnedId: String { "pinned-\(app.id)" }
         var sourceName: String { source.name }
 
         /// Newest release date across the app's versions, if any.
@@ -921,13 +977,17 @@ struct LCSourcesView: View {
     /// apps without a release date go last. Search filtering applies the
     /// same way as in grouped mode.
     private var flatFilteredApps: [FlatSourceApp] {
+        flatSourceApps(applyingSearch: true)
+    }
+
+    private func flatSourceApps(applyingSearch: Bool) -> [FlatSourceApp] {
         var entries: [FlatSourceApp] = []
         for item in viewModel.sources {
             // Sources hidden from "all" stay out of both flat
             // categories (all apps and updates), search included.
             guard let source = item.source,
                   !viewModel.isHiddenFromAll(item) else { continue }
-            for app in filteredApps(for: item) {
+            for app in filteredApps(for: item, applyingSearch: applyingSearch) {
                 entries.append(FlatSourceApp(app: app, source: source))
             }
         }
@@ -954,12 +1014,29 @@ struct LCSourcesView: View {
         guard displayMode == .updatable else {
             return flatFilteredApps
         }
-        return flatFilteredApps.filter { entry in
+        return updatableEntries
+    }
+
+    /// Installed apps whose source latest version is newer (same
+    /// install-state judgement as the row button), search-filtered
+    /// for the pinned section and the updatable display mode.
+    private var updatableEntries: [FlatSourceApp] {
+        flatFilteredApps.filter { entry in
             if case .update = installState(for: entry.app) {
                 return true
             }
             return false
         }
+    }
+
+    /// Unfiltered update count for the tab badge.
+    private var totalUpdatableCount: Int {
+        flatSourceApps(applyingSearch: false).filter { entry in
+            if case .update = installState(for: entry.app) {
+                return true
+            }
+            return false
+        }.count
     }
 
     private var noUpdatesView: some View {
@@ -994,9 +1071,11 @@ struct LCSourcesView: View {
         }
     }
     
-    private func filteredApps(for item: AltStoreSourcesViewModel.SourceItem) -> [AltStoreSourceApp] {
+    private func filteredApps(for item: AltStoreSourcesViewModel.SourceItem, applyingSearch: Bool = true) -> [AltStoreSourceApp] {
         guard let source = item.source else { return [] }
-        let query = searchContext.debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = applyingSearch
+            ? searchContext.debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
         guard !query.isEmpty else {
             return source.apps
         }
