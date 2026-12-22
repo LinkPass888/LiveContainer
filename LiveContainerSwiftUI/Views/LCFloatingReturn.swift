@@ -15,6 +15,10 @@ enum LCFloatingReturnPrefs {
     static let appearanceKey = "LCFloatingReturnAppearance"
     static let scaleKey = "LCFloatingReturnScale"
     static let opacityKey = "LCFloatingReturnOpacity"
+    static let edgeMarginKey = "LCFloatingReturnEdgeMargin"
+    static let capsuleWidthKey = "LCFloatingReturnCapsuleWidth"
+    static let capsuleHeightKey = "LCFloatingReturnCapsuleHeight"
+    static let idleOpacityKey = "LCFloatingReturnIdleOpacity"
     static let rightSideKey = "LCFloatingReturnRightSide"
     static let yRatioKey = "LCFloatingReturnYRatio"
     static let hiddenAppsKey = "LCFloatingReturnHiddenApps"
@@ -22,7 +26,8 @@ enum LCFloatingReturnPrefs {
     static func resetToDefaults() {
         let defaults = LCUtils.appGroupUserDefault
         for key in [enabledKey, showInHostKey, styleKey, appearanceKey,
-                    scaleKey, opacityKey, rightSideKey, yRatioKey, hiddenAppsKey] {
+                    scaleKey, opacityKey, edgeMarginKey, capsuleWidthKey, capsuleHeightKey, idleOpacityKey,
+                    rightSideKey, yRatioKey, hiddenAppsKey] {
             defaults.removeObject(forKey: key)
         }
     }
@@ -30,29 +35,38 @@ enum LCFloatingReturnPrefs {
 
 enum LCFloatingReturnStyle: Int, CaseIterable, Identifiable {
     case capsule = 0
-    case droplet = 1
+    // Raw value 1 was the droplet style, removed; stored values
+    // migrate to capsule (see `fromStoredRawValue`).
     case circle = 2
     var id: Int { rawValue }
     var displayName: String {
         switch self {
         case .capsule: return "lc.floatingReturn.style.capsule".loc
-        case .droplet: return "lc.floatingReturn.style.droplet".loc
         case .circle: return "lc.floatingReturn.style.circle".loc
         }
     }
-    func size(scale: Double) -> CGSize {
+    static func fromStoredRawValue(_ raw: Int) -> LCFloatingReturnStyle {
+        raw == circle.rawValue ? .circle : .capsule
+    }
+    func size(scale: Double, capsuleWidth: Double = 22, capsuleHeight: Double = 66) -> CGSize {
         switch self {
-        case .capsule: return CGSize(width: (22 * scale).rounded(), height: (66 * scale).rounded())
-        case .droplet: return CGSize(width: (30 * scale).rounded(), height: (54 * scale).rounded())
+        case .capsule:
+            return CGSize(width: min(40, max(14, capsuleWidth)).rounded(),
+                          height: min(110, max(36, capsuleHeight)).rounded())
         case .circle: return CGSize(width: (46 * scale).rounded(), height: (46 * scale).rounded())
         }
     }
     var edgeMargin: CGFloat {
         switch self {
         case .capsule: return 5
-        case .droplet: return 0
         case .circle: return 10
         }
+    }
+    /// User-adjusted edge margin (0...20, twice the circle's
+    /// default). Unset keeps each style's default.
+    func effectiveEdgeMargin(stored: Double) -> CGFloat {
+        guard stored >= 0 else { return edgeMargin }
+        return CGFloat(min(20, max(0, stored)))
     }
 }
 
@@ -84,10 +98,14 @@ struct LCFloatingReturnButtonView: View {
     let style: LCFloatingReturnStyle
     let scale: Double
     let rightSide: Bool
+    var capsuleWidth: Double = 22
+    var capsuleHeight: Double = 66
 
     var body: some View {
-        let size = style.size(scale: scale)
-        let cornerRadius = style == .droplet ? size.width * 0.62 : size.width * 0.5
+        let size = style.size(scale: scale, capsuleWidth: capsuleWidth,
+                              capsuleHeight: capsuleHeight)
+        let cornerRadius = size.width * 0.5
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let icon = Image(systemName: style == .circle ? "house.fill"
                           : (rightSide ? "chevron.left" : "chevron.right"))
             .font(.system(size: min(27, max(10, (style == .circle ? 19 : 13) * scale)),
@@ -95,28 +113,16 @@ struct LCFloatingReturnButtonView: View {
             .foregroundStyle(.primary)
             .frame(width: size.width, height: size.height)
         Group {
-            if #available(iOS 16.0, *) {
-                let shape = UnevenRoundedRectangle(
-                    topLeadingRadius: style == .droplet && !rightSide ? 0 : cornerRadius,
-                    bottomLeadingRadius: style == .droplet && !rightSide ? 0 : cornerRadius,
-                    bottomTrailingRadius: style == .droplet && rightSide ? 0 : cornerRadius,
-                    topTrailingRadius: style == .droplet && rightSide ? 0 : cornerRadius,
-                    style: .continuous
-                )
-                icon
-                    .background(.ultraThinMaterial, in: shape)
-                    .overlay(shape.stroke(Color(uiColor: .separator).opacity(0.6), lineWidth: 0.5))
-                    .contentShape(shape)
+            if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+                icon.glassEffect(.regular.interactive(), in: shape)
             } else {
-                // iOS 15 has no uneven corners; the droplet falls back to
-                // a fully rounded capsule there.
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 icon
                     .background(.ultraThinMaterial, in: shape)
-                    .overlay(shape.stroke(Color(uiColor: .separator).opacity(0.6), lineWidth: 0.5))
-                    .contentShape(shape)
+                    .overlay(shape.stroke(Color(uiColor: .separator).opacity(0.6),
+                                          lineWidth: 0.5))
             }
         }
+        .contentShape(shape)
         .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
     }
 }
@@ -144,6 +150,16 @@ struct LCFloatingReturnHostOverlay: View {
     private var rightSide = true
     @AppStorage(LCFloatingReturnPrefs.yRatioKey, store: LCUtils.appGroupUserDefault)
     private var yRatio = 0.48
+    @AppStorage(LCFloatingReturnPrefs.edgeMarginKey, store: LCUtils.appGroupUserDefault)
+    private var edgeMargin = -1.0
+    @AppStorage(LCFloatingReturnPrefs.capsuleWidthKey, store: LCUtils.appGroupUserDefault)
+    private var capsuleWidth = 22.0
+    @AppStorage(LCFloatingReturnPrefs.capsuleHeightKey, store: LCUtils.appGroupUserDefault)
+    private var capsuleHeight = 66.0
+    @AppStorage(LCFloatingReturnPrefs.idleOpacityKey, store: LCUtils.appGroupUserDefault)
+    private var idleOpacity = 0.35
+    @State private var isIdle = false
+    @State private var idleTask: Task<Void, Never>?
 
     @State private var dragOffset: CGSize = .zero
     @State private var dragging = false
@@ -151,9 +167,10 @@ struct LCFloatingReturnHostOverlay: View {
     var body: some View {
         if enabled && showInHost {
             GeometryReader { geometry in
-                let style = LCFloatingReturnStyle(rawValue: styleRaw) ?? .capsule
-                let size = style.size(scale: scale)
-                let margin = style.edgeMargin
+                let style = LCFloatingReturnStyle.fromStoredRawValue(styleRaw)
+                let size = style.size(scale: scale, capsuleWidth: capsuleWidth,
+                                      capsuleHeight: capsuleHeight)
+                let margin = style.effectiveEdgeMargin(stored: edgeMargin)
                 let x = rightSide
                     ? geometry.size.width - size.width / 2 - margin
                     : size.width / 2 + margin
@@ -161,8 +178,10 @@ struct LCFloatingReturnHostOverlay: View {
                 let maxY = max(minY, geometry.size.height
                                - geometry.safeAreaInsets.bottom - size.height / 2 - 12)
                 let y = min(max(geometry.size.height * yRatio, minY), maxY)
-                LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide)
-                    .opacity(opacity)
+                LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide,
+                                           capsuleWidth: capsuleWidth,
+                                           capsuleHeight: capsuleHeight)
+                    .opacity(isIdle ? min(opacity, idleOpacity) : opacity)
                     .environment(\.colorScheme,
                                  (LCFloatingReturnAppearance(rawValue: appearanceRaw) ?? .system)
                                     .colorScheme ?? colorScheme)
@@ -170,6 +189,7 @@ struct LCFloatingReturnHostOverlay: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
+                                wakeFromIdle()
                                 if hypot(value.translation.width, value.translation.height) > 8 {
                                     dragging = true
                                 }
@@ -190,14 +210,35 @@ struct LCFloatingReturnHostOverlay: View {
                                     sharedModel.selectedTab = .apps
                                 }
                                 dragging = false
+                                scheduleIdle()
                             }
                     )
+                    .onAppear { scheduleIdle() }
+                    .onDisappear { idleTask?.cancel() }
             }
             .ignoresSafeArea()
         }
     }
 
     @Environment(\.colorScheme) private var colorScheme
+
+    private func wakeFromIdle() {
+        idleTask?.cancel()
+        if isIdle {
+            withAnimation(.easeOut(duration: 0.2)) { isIdle = false }
+        }
+    }
+
+    private func scheduleIdle() {
+        idleTask?.cancel()
+        idleTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.4)) { isIdle = true }
+            }
+        }
+    }
 }
 
 // MARK: - Settings page
@@ -218,11 +259,19 @@ struct LCFloatingReturnSettingsView: View {
     private var opacity = 0.78
     @AppStorage(LCFloatingReturnPrefs.rightSideKey, store: LCUtils.appGroupUserDefault)
     private var rightSide = true
+    @AppStorage(LCFloatingReturnPrefs.edgeMarginKey, store: LCUtils.appGroupUserDefault)
+    private var edgeMargin = -1.0
+    @AppStorage(LCFloatingReturnPrefs.capsuleWidthKey, store: LCUtils.appGroupUserDefault)
+    private var capsuleWidth = 22.0
+    @AppStorage(LCFloatingReturnPrefs.capsuleHeightKey, store: LCUtils.appGroupUserDefault)
+    private var capsuleHeight = 66.0
+    @AppStorage(LCFloatingReturnPrefs.idleOpacityKey, store: LCUtils.appGroupUserDefault)
+    private var idleOpacity = 0.35
     @State private var hiddenApps: Set<String> = []
     @State private var showResetConfirmation = false
 
     private var style: LCFloatingReturnStyle {
-        LCFloatingReturnStyle(rawValue: styleRaw) ?? .capsule
+        LCFloatingReturnStyle.fromStoredRawValue(styleRaw)
     }
     private var appearance: LCFloatingReturnAppearance {
         LCFloatingReturnAppearance(rawValue: appearanceRaw) ?? .system
@@ -245,13 +294,18 @@ struct LCFloatingReturnSettingsView: View {
             Section {
                 HStack {
                     Spacer()
-                    LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide)
+                    LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide,
+                                               capsuleWidth: capsuleWidth,
+                                               capsuleHeight: capsuleHeight)
                         .opacity(opacity)
                         .environment(\.colorScheme, appearance.colorScheme ?? colorScheme)
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
-                Picker(selection: $styleRaw) {
+                Picker(selection: Binding(
+                    get: { style.rawValue },
+                    set: { styleRaw = $0 }
+                )) {
                     ForEach(LCFloatingReturnStyle.allCases) { style in
                         Text(style.displayName).tag(style.rawValue)
                     }
@@ -267,10 +321,40 @@ struct LCFloatingReturnSettingsView: View {
                     Text("lc.floatingReturn.appearance".loc)
                 }
                 .pickerStyle(.segmented)
+                if style == .capsule {
+                    HStack {
+                        Text("lc.floatingReturn.capsuleWidth".loc)
+                        Slider(value: $capsuleWidth, in: 14...40, step: 1)
+                        Text("\(Int(capsuleWidth))")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                    HStack {
+                        Text("lc.floatingReturn.capsuleHeight".loc)
+                        Slider(value: $capsuleHeight, in: 36...110, step: 1)
+                        Text("\(Int(capsuleHeight))")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                } else {
+                    HStack {
+                        Text("lc.floatingReturn.size".loc)
+                        Slider(value: $scale, in: 0.6...1.8)
+                        Text(String(format: "%.2fx", scale))
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+                }
                 HStack {
-                    Text("lc.floatingReturn.size".loc)
-                    Slider(value: $scale, in: 0.6...1.8)
-                    Text(String(format: "%.2fx", scale))
+                    Text("lc.floatingReturn.edgeMargin".loc)
+                    Slider(value: Binding(
+                        get: { Double(style.effectiveEdgeMargin(stored: edgeMargin)) },
+                        set: { edgeMargin = $0 }
+                    ), in: 0...20, step: 1)
+                    Text("\(Int(style.effectiveEdgeMargin(stored: edgeMargin)))")
                         .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 48, alignment: .trailing)
@@ -279,6 +363,14 @@ struct LCFloatingReturnSettingsView: View {
                     Text("lc.floatingReturn.opacity".loc)
                     Slider(value: $opacity, in: 0.25...1.0)
                     Text("\(Int((opacity * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                HStack {
+                    Text("lc.floatingReturn.idleOpacity".loc)
+                    Slider(value: $idleOpacity, in: 0.1...1.0)
+                    Text("\(Int((idleOpacity * 100).rounded()))%")
                         .font(.system(size: 13, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 48, alignment: .trailing)
@@ -311,7 +403,11 @@ struct LCFloatingReturnSettingsView: View {
         }
         .navigationTitle("lc.floatingReturn.title".loc)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { loadHiddenApps() }
+        .onAppear {
+            loadHiddenApps()
+            // Droplet (raw 1) was removed; persist the migration.
+            if styleRaw != style.rawValue { styleRaw = style.rawValue }
+        }
         .confirmationDialog("lc.floatingReturn.resetConfirm".loc,
                             isPresented: $showResetConfirmation,
                             titleVisibility: .visible) {
@@ -325,6 +421,10 @@ struct LCFloatingReturnSettingsView: View {
                 appearanceRaw = 0
                 scale = 1.0
                 opacity = 0.78
+                edgeMargin = -1.0
+                capsuleWidth = 22.0
+                capsuleHeight = 66.0
+                idleOpacity = 0.35
                 rightSide = true
                 hiddenApps = []
             }

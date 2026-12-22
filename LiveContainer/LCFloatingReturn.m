@@ -28,13 +28,17 @@ static NSString *const kFRKeyStyle = @"LCFloatingReturnStyle";
 static NSString *const kFRKeyAppearance = @"LCFloatingReturnAppearance";
 static NSString *const kFRKeyScale = @"LCFloatingReturnScale";
 static NSString *const kFRKeyOpacity = @"LCFloatingReturnOpacity";
+static NSString *const kFRKeyEdgeMargin = @"LCFloatingReturnEdgeMargin";
+static NSString *const kFRKeyCapsuleWidth = @"LCFloatingReturnCapsuleWidth";
+static NSString *const kFRKeyCapsuleHeight = @"LCFloatingReturnCapsuleHeight";
+static NSString *const kFRKeyIdleOpacity = @"LCFloatingReturnIdleOpacity";
 static NSString *const kFRKeyRightSide = @"LCFloatingReturnRightSide";
 static NSString *const kFRKeyYRatio = @"LCFloatingReturnYRatio";
 static NSString *const kFRKeyHiddenApps = @"LCFloatingReturnHiddenApps";
 
 typedef NS_ENUM(NSInteger, LCFloatingReturnStyle) {
     LCFloatingReturnStyleCapsule = 0,
-    LCFloatingReturnStyleDroplet = 1,
+    // 1 was the droplet style, removed; stored values read as capsule.
     LCFloatingReturnStyleCircle = 2,
 };
 
@@ -55,6 +59,12 @@ static CGFloat FRFloatPref(NSString *key, CGFloat fallback, CGFloat lo, CGFloat 
     id value = [FRPrefs() objectForKey:key];
     return [value isKindOfClass:NSNumber.class]
         ? FRClamp((CGFloat)[value doubleValue], lo, hi) : fallback;
+}
+
+static LCFloatingReturnStyle FRStylePref(void) {
+    id value = [FRPrefs() objectForKey:kFRKeyStyle];
+    return [value isKindOfClass:NSNumber.class] && [value integerValue] == 2
+        ? LCFloatingReturnStyleCircle : LCFloatingReturnStyleCapsule;
 }
 
 static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSInteger hi) {
@@ -206,6 +216,8 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
 @property (nonatomic, strong) UIVisualEffectView *materialView;
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, assign) BOOL dragging;
+@property (nonatomic, strong) NSTimer *idleTimer;
+@property (nonatomic, assign) BOOL idle;
 + (instancetype)shared;
 - (void)installIfPossible;
 @end
@@ -286,6 +298,7 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     self.window.hidden = NO;
     [self applyAppearance];
     if (!self.dragging) [self layoutButtonAnimated:NO];
+    if (!self.idleTimer) [self scheduleIdle];
 }
 
 - (void)ensureButton {
@@ -304,11 +317,23 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     shadow.userInteractionEnabled = NO;
     [button addSubview:shadow];
 
-    UIVisualEffectView *material = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    UIVisualEffect *effect;
+    BOOL liquidGlass = NO;
+    if (@available(iOS 26.0, *)) {
+        UIGlassEffect *glass =
+            [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+        glass.interactive = YES;
+        effect = glass;
+        liquidGlass = YES;
+    } else {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial];
+    }
+    UIVisualEffectView *material = [[UIVisualEffectView alloc] initWithEffect:effect];
     material.clipsToBounds = YES;
     material.layer.cornerCurve = kCACornerCurveContinuous;
-    material.layer.borderWidth = 0.5;
+    // Liquid glass draws its own edge highlight; the hairline border
+    // is only for the pre-iOS 26 material fallback.
+    material.layer.borderWidth = liquidGlass ? 0.0 : 0.5;
     material.userInteractionEnabled = NO;
     [button addSubview:material];
 
@@ -317,10 +342,20 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     icon.userInteractionEnabled = NO;
     [material.contentView addSubview:icon];
 
+
     __weak typeof(self) weakSelf = self;
-    button.onTap = ^{ [weakSelf returnToLiveContainer]; };
-    button.onDragChanged = ^(CGPoint delta) { [weakSelf dragBy:delta]; };
-    button.onDragEnded = ^{ [weakSelf finishDrag]; };
+    button.onTap = ^{
+        [weakSelf wakeFromIdle];
+        [weakSelf returnToLiveContainer];
+    };
+    button.onDragChanged = ^(CGPoint delta) {
+        [weakSelf wakeFromIdle];
+        [weakSelf dragBy:delta];
+    };
+    button.onDragEnded = ^{
+        [weakSelf finishDrag];
+        [weakSelf scheduleIdle];
+    };
 
     [self.hostView addSubview:button];
     self.button = button;
@@ -330,21 +365,17 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
 }
 
 - (CGSize)buttonSizeForStyle:(LCFloatingReturnStyle)style scale:(CGFloat)scale {
-    switch (style) {
-        case LCFloatingReturnStyleDroplet:
-            return CGSizeMake(round(30.0 * scale), round(54.0 * scale));
-        case LCFloatingReturnStyleCircle:
-            return CGSizeMake(round(46.0 * scale), round(46.0 * scale));
-        case LCFloatingReturnStyleCapsule:
-        default:
-            return CGSizeMake(round(22.0 * scale), round(66.0 * scale));
+    if (style == LCFloatingReturnStyleCircle) {
+        return CGSizeMake(round(46.0 * scale), round(46.0 * scale));
     }
+    CGFloat width = FRFloatPref(kFRKeyCapsuleWidth, 22.0, 14.0, 40.0);
+    CGFloat height = FRFloatPref(kFRKeyCapsuleHeight, 66.0, 36.0, 110.0);
+    return CGSizeMake(round(width), round(height));
 }
 
 - (void)applyAppearance {
     if (!self.button) return;
-    LCFloatingReturnStyle style =
-        (LCFloatingReturnStyle)FRIntPref(kFRKeyStyle, 0, 0, 2);
+    LCFloatingReturnStyle style = FRStylePref();
     CGFloat scale = FRFloatPref(kFRKeyScale, 1.0, 0.6, 1.8);
     NSInteger appearance = FRIntPref(kFRKeyAppearance, 0, 0, 2);
     BOOL rightSide = FRBoolPref(kFRKeyRightSide, YES);
@@ -355,7 +386,10 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
         appearance == 1 ? UIUserInterfaceStyleLight
         : appearance == 2 ? UIUserInterfaceStyleDark
                           : UIUserInterfaceStyleUnspecified;
-    self.button.alpha = FRFloatPref(kFRKeyOpacity, 0.78, 0.25, 1.0);
+    CGFloat activeAlpha = FRFloatPref(kFRKeyOpacity, 0.78, 0.25, 1.0);
+    CGFloat idleAlpha = MIN(activeAlpha,
+                            FRFloatPref(kFRKeyIdleOpacity, 0.35, 0.1, 1.0));
+    self.button.alpha = self.idle ? idleAlpha : activeAlpha;
     self.button.docksLeft = !rightSide;
     self.materialView.layer.borderColor =
         [UIColor.separatorColor colorWithAlphaComponent:0.6].CGColor;
@@ -363,23 +397,8 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     CGSize size = [self buttonSizeForStyle:style scale:scale];
     CACornerMask all = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner |
                        kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-    switch (style) {
-        case LCFloatingReturnStyleCircle:
-            self.materialView.layer.cornerRadius = size.width * 0.5;
-            self.materialView.layer.maskedCorners = all;
-            break;
-        case LCFloatingReturnStyleDroplet:
-            self.materialView.layer.cornerRadius = size.width * 0.62;
-            self.materialView.layer.maskedCorners = rightSide
-                ? (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner)
-                : (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner);
-            break;
-        case LCFloatingReturnStyleCapsule:
-        default:
-            self.materialView.layer.cornerRadius = size.width * 0.5;
-            self.materialView.layer.maskedCorners = all;
-            break;
-    }
+    self.materialView.layer.cornerRadius = size.width * 0.5;
+    self.materialView.layer.maskedCorners = all;
     self.shadowView.layer.shadowPath =
         [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size.width, size.height)
                                    cornerRadius:self.materialView.layer.cornerRadius].CGPath;
@@ -401,15 +420,15 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     CGRect bounds = self.hostView.bounds;
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
 
-    LCFloatingReturnStyle style =
-        (LCFloatingReturnStyle)FRIntPref(kFRKeyStyle, 0, 0, 2);
+    LCFloatingReturnStyle style = FRStylePref();
     CGFloat scale = FRFloatPref(kFRKeyScale, 1.0, 0.6, 1.8);
     BOOL rightSide = FRBoolPref(kFRKeyRightSide, YES);
     CGSize size = [self buttonSizeForStyle:style scale:scale];
     UIEdgeInsets safe = self.hostView.safeAreaInsets;
 
-    CGFloat margin = style == LCFloatingReturnStyleDroplet ? 0.0
-                   : style == LCFloatingReturnStyleCapsule ? 5.0 : 10.0;
+    CGFloat margin = style == LCFloatingReturnStyleCapsule ? 5.0 : 10.0;
+    CGFloat storedMargin = FRFloatPref(kFRKeyEdgeMargin, -1.0, -1.0, 20.0);
+    if (storedMargin >= 0.0) margin = storedMargin;
     CGFloat x = rightSide ? bounds.size.width - size.width - margin : margin;
     CGFloat minY = safe.top + 12.0;
     CGFloat maxY = MAX(minY, bounds.size.height - safe.bottom - size.height - 12.0);
@@ -430,6 +449,35 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
                          animations:apply completion:nil];
     } else {
         apply();
+    }
+}
+
+- (void)scheduleIdle {
+    [self.idleTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.idleTimer = [NSTimer scheduledTimerWithTimeInterval:3.0
+                                                     repeats:NO
+                                                       block:^(NSTimer *timer) {
+        [weakSelf enterIdle];
+    }];
+}
+
+- (void)enterIdle {
+    self.idleTimer = nil;
+    if (self.dragging) {
+        [self scheduleIdle];
+        return;
+    }
+    self.idle = YES;
+    [UIView animateWithDuration:0.4 animations:^{ [self applyAppearance]; }];
+}
+
+- (void)wakeFromIdle {
+    [self.idleTimer invalidate];
+    self.idleTimer = nil;
+    if (self.idle) {
+        self.idle = NO;
+        [UIView animateWithDuration:0.2 animations:^{ [self applyAppearance]; }];
     }
 }
 
