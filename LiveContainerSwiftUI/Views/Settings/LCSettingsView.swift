@@ -143,13 +143,7 @@ struct LCSettingsView: View {
                             errorInfo = message
                             errorShow = true
                         }
-                        .onAppear {
-            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
-        }
-        .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
-            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
-        }
-        .modifier(settingsAlerts)
+                        .modifier(settingsAlerts)
                     } label: {
                         categoryRow(
                             title: "lc.settings.homeBackground".loc,
@@ -414,7 +408,11 @@ struct LCSettingsView: View {
             .modifier(settingsAlerts)
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
+        }
         .onAppear() {
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
