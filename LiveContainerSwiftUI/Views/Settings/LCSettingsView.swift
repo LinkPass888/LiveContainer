@@ -130,6 +130,8 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.interface".loc)
                     }
+                } header: {
+                    Text("lc.settings.category.appearance".loc)
                 }
 
                 // MARK: - Installation, sources & updates
