@@ -648,13 +648,11 @@ private extension Color {
 private enum LCSourcesDisplayMode: String, CaseIterable {
     case grouped
     case allApps
-    case updatable
 
     var displayName: String {
         switch self {
         case .grouped: return "lc.sources.displayMode.grouped".loc
         case .allApps: return "lc.sources.displayMode.allApps".loc
-        case .updatable: return "lc.sources.displayMode.updatable".loc
         }
     }
 
@@ -662,7 +660,6 @@ private enum LCSourcesDisplayMode: String, CaseIterable {
         switch self {
         case .grouped: return "books.vertical"
         case .allApps: return "list.bullet"
-        case .updatable: return "arrow.down.circle"
         }
     }
 }
@@ -910,11 +907,7 @@ struct LCSourcesView: View {
             }
 
             if displayed.isEmpty && updatable.isEmpty {
-                if displayMode == .updatable && !isFiltering {
-                    noUpdatesView
-                } else {
-                    noAppsView
-                }
+                noAppsView
             }
         }
         .padding(.vertical)
@@ -1136,15 +1129,10 @@ struct LCSourcesView: View {
         }
     }
 
-    /// Flat list for the current mode: all apps, or only installed
-    /// apps whose source latest version is newer (same install-state
-    /// judgement as the row button). Search filtering and release
-    /// date ordering come from flatFilteredApps.
+    /// Flat list for "all apps" mode. Search filtering and
+    /// release date ordering come from flatFilteredApps.
     private var flatEntries: [FlatSourceApp] {
-        guard displayMode == .updatable else {
-            return flatFilteredApps
-        }
-        return updatableEntries
+        flatFilteredApps
     }
 
     /// Flat entries actually listed below the updates banner.
@@ -1181,17 +1169,6 @@ struct LCSourcesView: View {
             }
             return false
         }.count
-    }
-
-    private var noUpdatesView: some View {
-        VStack(spacing: 8) {
-            Text("lc.sources.noUpdates".loc)
-                .foregroundStyle(.gray)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 160, alignment: .center)
-        .padding(.horizontal)
     }
 
     private var noAppsView: some View {
