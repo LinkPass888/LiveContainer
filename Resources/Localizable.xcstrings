@@ -285,7 +285,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开预填好的创建页面。名称、有效期以及最低限度的 Contents 和 Metadata 读取权限都已设置好。"
+            "value" : "打开预填好的创建页面，名称、有效期和最低的 Contents、Metadata 读取权限已设置好。"
           }
         }
       }
@@ -296,35 +296,18 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Under Repository access, choose Public repositories. The page defaults to all of your repositories; LiveContainer does not need that. Public access already covers every public source and the higher rate limit."
+            "value" : "Repository access can stay on the default All repositories, which already includes read-only access to public repositories and your own private repositories. Switch to Public repositories only if you want the minimum permission."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在「Repository access」下选择「Public repositories」。该页面默认选的是你的全部仓库，LiveContainer 不需要那么多。公开仓库权限已覆盖所有公开源和更高的速率上限。"
+            "value" : "Repository access 默认全部存储库已包含公共存储库只读和自己的私有仓库，不用改。想给最小权限可改到 Public repositories（公共存储库）。"
           }
         }
       }
     },
     "lc.settings.githubToken.create.step3" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only if you add private repositories, choose Only select repositories and pick those instead."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只有添加私有仓库时，才选择「Only select repositories」并勾选相应仓库。"
-          }
-        }
-      }
-    },
-    "lc.settings.githubToken.create.step4" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {

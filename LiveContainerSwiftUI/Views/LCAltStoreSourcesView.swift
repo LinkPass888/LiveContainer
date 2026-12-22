@@ -686,13 +686,24 @@ struct LCSourcesView: View {
                             // update list above the flat list. The
                             // updatable mode itself needs no banner.
                             if displayMode == .allApps && !updatableEntries.isEmpty {
-                                updatableBanner
-                                    .padding(.horizontal)
-                                if isUpdatableExpanded || isFiltering {
-                                    ForEach(updatableEntries, id: \.pinnedId) { entry in
-                                        flatEntryRow(entry)
+                                // Banner and its expanded entries
+                                // share one container so the block
+                                // reads as separate from the flat
+                                // list below it.
+                                VStack(spacing: 12) {
+                                    updatableBanner
+                                    if isUpdatableExpanded || isFiltering {
+                                        ForEach(updatableEntries, id: \.pinnedId) { entry in
+                                            flatEntryRow(entry, horizontalPadding: false)
+                                        }
                                     }
                                 }
+                                .padding(12)
+                                .background {
+                                    RoundedRectangle(cornerSize: CGSize(width: 28, height: 28))
+                                        .fill(Color(uiColor: .tertiarySystemFill).opacity(0.5))
+                                }
+                                .padding(.horizontal)
                             }
 
                             ForEach(displayedFlatEntries) { entry in
@@ -858,7 +869,7 @@ struct LCSourcesView: View {
     /// One flat-list row: source name and release date above the
     /// app banner. Shared by the flat list and the expanded
     /// updates banner in "all apps" mode.
-    private func flatEntryRow(_ entry: FlatSourceApp) -> some View {
+    private func flatEntryRow(_ entry: FlatSourceApp, horizontalPadding: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(entry.sourceName)
@@ -885,7 +896,7 @@ struct LCSourcesView: View {
                 }
             )
         }
-        .padding(.horizontal)
+        .padding(.horizontal, horizontalPadding ? 16 : 0)
     }
 
     /// Expandable updates banner for "all apps" mode: one compact

@@ -543,7 +543,6 @@ struct LCSettingsView: View {
                 githubTokenStep(1, "lc.settings.githubToken.create.step1".loc)
                 githubTokenStep(2, "lc.settings.githubToken.create.step2".loc)
                 githubTokenStep(3, "lc.settings.githubToken.create.step3".loc)
-                githubTokenStep(4, "lc.settings.githubToken.create.step4".loc)
                 Link(destination: URL(string: "https://github.com/settings/personal-access-tokens/new?name=LiveContainer&description=Read+releases+and+download+IPAs+in+LiveContainer&expires_in=366&contents=read&metadata=read")!) {
                     Label("lc.settings.githubToken.create.link".loc, systemImage: "arrow.up.forward.square")
                         .font(.body.weight(.semibold))
