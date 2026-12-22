@@ -353,11 +353,27 @@ final class AltStoreSourcesViewModel: ObservableObject {
         let hidden = defaults.array(forKey: hiddenDefaultsKey) as? [String] ?? []
         self.hiddenFromAllURLs = Set(hidden.compactMap { URL(string: $0) })
             .intersection(Set(urls))
-        for index in sources.indices {
-            let url = sources[index].url
-            if let data = cachedData(for: url),
-               let cachedSource = try? AltStoreSourceLoader.decode(from: data, baseURL: url) {
-                sources[index].source = cachedSource
+        // Decoding every cached source synchronously on the main
+        // thread froze the first switch to this tab; decode off
+        // main and publish the filled list once.
+        let urls = sources.map { $0.url }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var decoded: [URL: AltStoreSource] = [:]
+            for url in urls {
+                if let data = self?.cachedData(for: url),
+                   let cachedSource = try? AltStoreSourceLoader.decode(from: data, baseURL: url) {
+                    decoded[url] = cachedSource
+                }
+            }
+            guard !decoded.isEmpty else { return }
+            await MainActor.run {
+                guard let self else { return }
+                for index in self.sources.indices {
+                    if let cachedSource = decoded[self.sources[index].url],
+                       self.sources[index].source == nil {
+                        self.sources[index].source = cachedSource
+                    }
+                }
             }
         }
     }
@@ -442,13 +458,25 @@ private extension AltStoreSourcesViewModel {
 }
 
 enum AltStoreSourceLoader {
+    // Allocating a formatter per date made large sources decode
+    // slowly; both are reused for every date in every source.
+    private static let isoDateFormatter = ISO8601DateFormatter()
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     static func load(from url: URL) async throws -> (AltStoreSource, Data) {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let httpResponse = response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
             throw NSError(domain: "AltStoreSource", code: httpResponse.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(httpResponse.statusCode)"])
         }
-        let source = try decode(from: data, baseURL: url)
+        let source = try await Task.detached(priority: .userInitiated) {
+            try decode(from: data, baseURL: url)
+        }.value
         return (source, data)
     }
     
@@ -461,12 +489,10 @@ enum AltStoreSourceLoader {
         decoder.dateDecodingStrategy = .custom({ decoder in
             let container = try decoder.singleValueContainer()
             let rawValue = try container.decode(String.self)
-            if let isoDate = ISO8601DateFormatter().date(from: rawValue) {
+            if let isoDate = Self.isoDateFormatter.date(from: rawValue) {
                 return isoDate
             }
-            let shortFormatter = DateFormatter()
-            shortFormatter.dateFormat = "yyyy-MM-dd"
-            if let shortDate = shortFormatter.date(from: rawValue) {
+            if let shortDate = Self.shortDateFormatter.date(from: rawValue) {
                 return shortDate
             }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date format: \(rawValue)")
@@ -679,6 +705,11 @@ struct LCSourcesView: View {
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else if displayMode != .grouped {
+                    // Computed once per body pass: each access
+                    // rebuilds and re-sorts the flat list and
+                    // re-judges every app's install state.
+                    let updatable = updatableEntries
+                    let displayed = displayedFlatEntries(updatable: updatable)
                     ScrollView {
                         LazyVStack(spacing: 12) {
                             // In "all apps" mode the updates sit at
@@ -686,15 +717,15 @@ struct LCSourcesView: View {
                             // a source row; tapping expands the full
                             // update list above the flat list. The
                             // updatable mode itself needs no banner.
-                            if displayMode == .allApps && !updatableEntries.isEmpty {
+                            if displayMode == .allApps && !updatable.isEmpty {
                                 // Banner and its expanded entries
                                 // share one container so the block
                                 // reads as separate from the flat
                                 // list below it.
                                 VStack(spacing: 12) {
-                                    updatableBanner
+                                    updatableBanner(count: updatable.count)
                                     if isUpdatableExpanded || isFiltering {
-                                        ForEach(updatableEntries, id: \.pinnedId) { entry in
+                                        ForEach(updatable, id: \.pinnedId) { entry in
                                             flatEntryRow(entry, horizontalPadding: false)
                                         }
                                     }
@@ -707,11 +738,11 @@ struct LCSourcesView: View {
                                 .padding(.horizontal)
                             }
 
-                            ForEach(displayedFlatEntries) { entry in
+                            ForEach(displayed) { entry in
                                 flatEntryRow(entry)
                             }
 
-                            if displayedFlatEntries.isEmpty && updatableEntries.isEmpty {
+                            if displayed.isEmpty && updatable.isEmpty {
                                 if displayMode == .updatable && !isFiltering {
                                     noUpdatesView
                                 } else {
@@ -758,8 +789,14 @@ struct LCSourcesView: View {
             .onAppear {
                 sharedModel.updatableSourceAppCount = totalUpdatableCount
             }
-            .onChange(of: totalUpdatableCount) { count in
-                sharedModel.updatableSourceAppCount = count
+            .onChange(of: viewModel.sources) { _ in
+                sharedModel.updatableSourceAppCount = totalUpdatableCount
+            }
+            .onChange(of: ignoredUpdatesRevision) { _ in
+                sharedModel.updatableSourceAppCount = totalUpdatableCount
+            }
+            .onChange(of: sharedModel.apps.count) { _ in
+                sharedModel.updatableSourceAppCount = totalUpdatableCount
             }
             .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
                 ignoredUpdatesRevision += 1
@@ -844,7 +881,7 @@ struct LCSourcesView: View {
         }
         .onAppear {
             if sharedModel.selectedTab == .sources {
-                viewModel.loadSourcesIfNeeded()
+                loadSourcesAfterTabAnimation()
             }
             expandedSources = []
             if !isViewAppeared {
@@ -856,7 +893,7 @@ struct LCSourcesView: View {
         }
         .onChange(of: sharedModel.selectedTab) { tab in
             if tab == .sources {
-                viewModel.loadSourcesIfNeeded()
+                loadSourcesAfterTabAnimation()
             }
         }
         .onChange(of: viewModel.sources) { newSources in
@@ -870,6 +907,16 @@ struct LCSourcesView: View {
         }
     }
     
+    /// Loading sources on the same runloop turn as the tab
+    /// switch froze the tab animation; let it finish first.
+    private func loadSourcesAfterTabAnimation() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            if sharedModel.selectedTab == .sources {
+                viewModel.loadSourcesIfNeeded()
+            }
+        }
+    }
+
     /// One flat-list row: source name and release date above the
     /// app banner. Shared by the flat list and the expanded
     /// updates banner in "all apps" mode.
@@ -905,7 +952,7 @@ struct LCSourcesView: View {
 
     /// Expandable updates banner for "all apps" mode: one compact
     /// tappable row, not a source-style header.
-    private var updatableBanner: some View {
+    private func updatableBanner(count: Int) -> some View {
         Button {
             withAnimation {
                 isUpdatableExpanded.toggle()
@@ -917,7 +964,7 @@ struct LCSourcesView: View {
                 Text("lc.sources.displayMode.updatable".loc)
                     .font(.headline)
                     .foregroundColor(.primary)
-                Text("\(updatableEntries.count)")
+                Text("\(count)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -946,16 +993,17 @@ struct LCSourcesView: View {
     /// ScrollView) so source rows get native swipe actions:
     /// hide from "all" and delete, like RyukSign.
     private var groupedList: some View {
-        List {
+        let updatable = updatableEntries
+        return List {
             // Updates pinned at the top, listed directly, so they
             // are visible without opening the display-mode menu.
             // Absent entirely when nothing can update. The same
             // apps still appear under their own source below.
-            if !updatableEntries.isEmpty {
+            if !updatable.isEmpty {
                 HStack(spacing: 6) {
                     Text("lc.sources.displayMode.updatable".loc)
                         .font(.headline)
-                    Text("\(updatableEntries.count)")
+                    Text("\(updatable.count)")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -970,7 +1018,7 @@ struct LCSourcesView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
-                ForEach(updatableEntries, id: \.pinnedId) { entry in
+                ForEach(updatable, id: \.pinnedId) { entry in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(entry.sourceName)
                             .font(.caption)
@@ -1099,12 +1147,12 @@ struct LCSourcesView: View {
     /// updatable apps move into the expanded area instead of
     /// appearing twice; collapsing brings them back. Grouped
     /// mode's pinned section keeps its duplicates.
-    private var displayedFlatEntries: [FlatSourceApp] {
+    private func displayedFlatEntries(updatable: [FlatSourceApp]) -> [FlatSourceApp] {
         guard displayMode == .allApps,
               isUpdatableExpanded || isFiltering else {
             return flatEntries
         }
-        let updatableIds = Set(updatableEntries.map { $0.app.id })
+        let updatableIds = Set(updatable.map { $0.app.id })
         return flatEntries.filter { !updatableIds.contains($0.app.id) }
     }
 
