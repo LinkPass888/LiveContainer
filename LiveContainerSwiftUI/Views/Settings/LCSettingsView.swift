@@ -59,8 +59,6 @@ struct LCSettingsView: View {
     @AppStorage(LCFloatingReturnPrefs.enabledKey, store: LCUtils.appGroupUserDefault) var floatingReturnEnabled = true
     @AppStorage(LCIconAppearanceMode.storageKey, store: LCUtils.appGroupUserDefault) var iconAppearanceModeRaw: String = ""
     @AppStorage(LCIconAppearanceMode.legacyStorageKey, store: LCUtils.appGroupUserDefault) var legacyDarkModeIcon = false
-    @AppStorage(LCHomeBackgroundAppearance.light.storageKey, store: LCUtils.appGroupUserDefault) var homeBackgroundLightFile: String = ""
-    @AppStorage(LCHomeBackgroundAppearance.dark.storageKey, store: LCUtils.appGroupUserDefault) var homeBackgroundDarkFile: String = ""
 
     private var iconAppearanceMode: Binding<LCIconAppearanceMode> {
         Binding(
@@ -124,56 +122,17 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                // MARK: - Appearance (common toggles stay on the top level)
-                Section{
-                    Toggle(isOn: $dynamicColors) {
-                        Text("lc.settings.dynamicColors".loc)
-                    }
-                    if #available(iOS 18.0, *) {
-                        Picker(selection: iconAppearanceMode) {
-                            ForEach(LCIconAppearanceMode.allCases) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        } label: {
-                            Text("lc.settings.iconAppearance".loc)
-                        }
-                    }
+                // MARK: - Appearance (its own page, everything
+                // expanded there)
+                Section {
                     NavigationLink {
-                        LCHomeBackgroundSettingsView { message in
-                            errorInfo = message
-                            errorShow = true
-                        }
-                        .modifier(settingsAlerts)
+                        appearanceSettingsPage
                     } label: {
-                        categoryRow(
-                            title: "lc.settings.homeBackground".loc,
-                            summary: homeBackgroundSummary
-                        )
+                        Text("lc.settings.interface".loc)
                     }
-                    if #available(iOS 26.0, *) {
-                        Toggle(isOn: $tabBarMinimizeOnScroll) {
-                            Text("lc.settings.tabBarMinimize".loc)
-                        }
-                    }
-                    NavigationLink {
-                        LCFloatingReturnSettingsView()
-                    } label: {
-                        categoryRow(
-                            title: "lc.floatingReturn.title".loc,
-                            summary: floatingReturnEnabled
-                                ? "lc.floatingReturn.on".loc
-                                : "lc.floatingReturn.off".loc
-                        )
-                    }
-
-                } header: {
-                    Text("lc.settings.interface".loc)
-                } footer: {
-                    Text("lc.settings.dynamicColors.desc".loc)
                 }
 
-                // MARK: - Installation & signing (certificate and
-                // signing options)
+                // MARK: - Installation, sources & updates
                 Section {
                     NavigationLink {
                         installSigningSettingsPage
@@ -183,10 +142,6 @@ struct LCSettingsView: View {
                             summary: installSigningSummary
                         )
                     }
-                }
-
-                // MARK: - GitHub token (for repository sources)
-                Section {
                     NavigationLink {
                         githubTokenSettingsPage
                     } label: {
@@ -197,32 +152,15 @@ struct LCSettingsView: View {
                                 : "lc.settings.githubToken.notSet".loc
                         )
                     }
-                }
-
-                // MARK: - Ignored updates (only when any exist)
-                if !ignoredUpdates.isEmpty {
-                    Section {
-                        ForEach(ignoredUpdates, id: \.key) { entry in
-                            HStack {
-                                Text(ignoredUpdateDisplayName(for: entry.key))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(entry.version == LCIgnoredUpdateStore.ignoreAllVersions
-                                     ? "lc.settings.ignoredUpdates.allVersions".loc
-                                     : entry.version)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    LCIgnoredUpdateStore.unignore(key: entry.key)
-                                } label: {
-                                    Label("lc.common.delete".loc, systemImage: "trash")
-                                }
-                            }
+                    if !ignoredUpdates.isEmpty {
+                        NavigationLink {
+                            ignoredUpdatesPage
+                        } label: {
+                            categoryRow(
+                                title: "lc.settings.ignoredUpdates".loc,
+                                summary: "\(ignoredUpdates.count)"
+                            )
                         }
-                    } header: {
-                        Text("lc.settings.ignoredUpdates".loc)
                     }
                 }
 
@@ -244,6 +182,35 @@ struct LCSettingsView: View {
                             summary: appContainerSummary
                         )
                     }
+                    NavigationLink {
+                        LCFloatingReturnSettingsView()
+                    } label: {
+                        categoryRow(
+                            title: "lc.floatingReturn.title".loc,
+                            summary: floatingReturnEnabled
+                                ? "lc.floatingReturn.on".loc
+                                : "lc.floatingReturn.off".loc
+                        )
+                    }
+                    if #available(iOS 16.1, *) {
+                        NavigationLink {
+                            LCMultitaskSettingView()
+                        } label: {
+                            Text("lc.appBanner.multitask".loc)
+                        }
+                    }
+                    if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                        NavigationLink {
+                            LCMultiLCManagementView()
+                        } label: {
+                            if sharedModel.multiLCStatus == 0 {
+                                Text("lc.settings.multiLC".loc)
+                            } else if sharedModel.multiLCStatus == 2 {
+                                Text("lc.settings.multiLCIsSecond".loc)
+                            }
+                        }
+                        .disabled(sharedModel.multiLCStatus == 2)
+                    }
                     if sharedModel.multiLCStatus == 2 {
                         NavigationLink {
                             LCJITLessDiagnoseView()
@@ -253,36 +220,6 @@ struct LCSettingsView: View {
                     }
                 } header: {
                     Text("lc.settings.category.runtimeContainer".loc)
-                }
-
-                if #available(iOS 16.1, *) {
-                    Section {
-                        NavigationLink {
-                            LCMultitaskSettingView()
-                        } label: {
-                            Text("lc.appBanner.multitask".loc)
-                        }
-                    } footer: {
-                        Text("lc.settings.multitaskDesc".loc)
-                    }
-                }
-
-                if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
-                    Section{
-                        NavigationLink {
-                            LCMultiLCManagementView()
-                        } label: {
-                            if sharedModel.multiLCStatus == 0 {
-                                Text("lc.settings.multiLC".loc)
-                            } else if sharedModel.multiLCStatus == 2 {
-                                Text("lc.settings.multiLCIsSecond".loc)
-                            }
-
-                        }
-                        .disabled(sharedModel.multiLCStatus == 2)
-                    } footer: {
-                        Text("lc.settings.multiLCDesc".loc)
-                    }
                 }
 
                 // MARK: - Data & storage
@@ -441,13 +378,6 @@ struct LCSettingsView: View {
         }
     }
 
-    private var homeBackgroundSummary: String {
-        if homeBackgroundLightFile.isEmpty && homeBackgroundDarkFile.isEmpty {
-            return "lc.common.none".loc
-        }
-        return "lc.settings.homeBackground.set".loc
-    }
-
     private var installSigningSummary: String? {
         // The second LiveContainer has no certificate section.
         if sharedModel.multiLCStatus == 2 {
@@ -477,6 +407,93 @@ struct LCSettingsView: View {
         return installed.first {
             $0.bundleIdentifier.lowercased() == key
         }?.displayName ?? key
+    }
+
+    /// Appearance on its own page: dynamic colors, icon
+    /// appearance, tab bar minimizing, and the home background
+    /// preview and sliders expanded inline.
+    private var appearanceSettingsPage: some View {
+        Form {
+            Section {
+                Toggle(isOn: $dynamicColors) {
+                    Text("lc.settings.dynamicColors".loc)
+                }
+                if #available(iOS 18.0, *) {
+                    Picker(selection: iconAppearanceMode) {
+                        ForEach(LCIconAppearanceMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    } label: {
+                        Text("lc.settings.iconAppearance".loc)
+                    }
+                }
+                if #available(iOS 26.0, *) {
+                    Toggle(isOn: $tabBarMinimizeOnScroll) {
+                        Text("lc.settings.tabBarMinimize".loc)
+                    }
+                }
+            } footer: {
+                Text("lc.settings.dynamicColors.desc".loc)
+            }
+
+            Section {
+                LCHomeBackgroundSettingsView { message in
+                    errorInfo = message
+                    errorShow = true
+                }
+                .content
+                .modifier(settingsAlerts)
+            } header: {
+                Text("lc.settings.homeBackground".loc)
+            }
+        }
+        .navigationTitle("lc.settings.interface".loc)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Ignored updates on their own page: app name, the bundle
+    /// identifier the record is keyed by, and the ignored
+    /// version. Swipe to remove a record.
+    private var ignoredUpdatesPage: some View {
+        Form {
+            Section {
+                ForEach(ignoredUpdates, id: \.key) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(ignoredUpdateDisplayName(for: entry.key))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(entry.version == LCIgnoredUpdateStore.ignoreAllVersions
+                                 ? "lc.settings.ignoredUpdates.allVersions".loc
+                                 : entry.version)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Text(entry.key.hasPrefix("github:")
+                             ? String(entry.key.dropFirst("github:".count))
+                             : entry.key)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            LCIgnoredUpdateStore.unignore(key: entry.key)
+                        } label: {
+                            Label("lc.common.delete".loc, systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("lc.settings.ignoredUpdates".loc)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
+        }
     }
 
     private var installSigningSettingsPage: some View {

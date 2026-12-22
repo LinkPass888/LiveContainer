@@ -63,6 +63,18 @@ struct LCHomeBackgroundSettingsView: View {
     var body: some View {
         Form {
             Section {
+                content
+            }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("lc.settings.homeBackground".loc)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The preview and sliders as form rows, so the settings page
+    /// can expand them inline instead of pushing a separate page.
+    @ViewBuilder
+    var content: some View {
                 HStack(alignment: .top, spacing: 20) {
                     phonePreview(target: .light, fileName: lightFileName)
                     phonePreview(target: .dark, fileName: darkFileName)
@@ -71,9 +83,7 @@ struct LCHomeBackgroundSettingsView: View {
                 .padding(.vertical, 8)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-            }
 
-            Section {
                 HStack {
                     Text("lc.settings.homeBackground.blur".loc)
                     Slider(value: blurPercent, in: 0...100, step: 1)
@@ -93,18 +103,13 @@ struct LCHomeBackgroundSettingsView: View {
                         .frame(width: 44, alignment: .trailing)
                 }
                 .disabled(!hasAnyBackground)
-            }
-        }
-        .softTopScrollEdge()
-        .navigationTitle("lc.settings.homeBackground".loc)
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $pickTarget) { target in
-            LCPhotoPicker { image in
-                if let image {
-                    saveBackground(image: image, target: target)
+            .sheet(item: $pickTarget) { target in
+                LCPhotoPicker { image in
+                    if let image {
+                        saveBackground(image: image, target: target)
+                    }
                 }
             }
-        }
     }
 
     // MARK: - Phone preview
