@@ -664,6 +664,15 @@ private enum LCSourcesDisplayMode: String, CaseIterable {
     }
 }
 
+/// Reference-type memo for the sources list computations.
+private final class LCSourcesListCache: ObservableObject {
+    var key = ""
+    var flat: [LCSourcesView.FlatSourceApp] = []
+    var updatable: [LCSourcesView.FlatSourceApp] = []
+    var totalUpdatable = 0
+    var states: [UUID: LCSourceInstallState] = [:]
+}
+
 struct LCSourcesView: View {
     /// Compact numeric date for the flat ("all apps") card header.
     private static let releaseDateFormatter: DateFormatter = {
@@ -683,6 +692,11 @@ struct LCSourcesView: View {
     @State private var ignoredUpdatesRevision = 0
     @State private var selectedAppDetail: SourceAppDetailSelection?
     @State private var isManagingSources = false
+    /// Memoized flat list / updatable list / install states.
+    /// Rebuilt only when sources, search, installed apps or the
+    /// ignored-updates revision change; scrolling and re-renders
+    /// reuse it instead of re-sorting and re-matching every app.
+    @StateObject private var listCache = LCSourcesListCache()
     
     @EnvironmentObject private var sharedModel : SharedModel
     
@@ -1076,7 +1090,7 @@ struct LCSourcesView: View {
         let source: AltStoreSource
     }
 
-    private struct FlatSourceApp: Identifiable {
+    struct FlatSourceApp: Identifiable {
         let app: AltStoreSourceApp
         let source: AltStoreSource
 
@@ -1087,12 +1101,62 @@ struct LCSourcesView: View {
         var sourceName: String { source.name }
 
         /// Newest release date across the app's versions, if any.
-        var latestReleaseDate: Date? {
+        /// Stored, not computed: the sort comparator reads it
+        /// O(n log n) times and scanning every version each time
+        /// made large sources stutter.
+        let latestReleaseDate: Date?
+
+        init(app: AltStoreSourceApp, source: AltStoreSource) {
+            self.app = app
+            self.source = source
             let dates = app.versions.compactMap { $0.releaseDate }
             if let latest = app.latestVersion?.releaseDate {
-                return max(latest, dates.max() ?? latest)
+                self.latestReleaseDate = max(latest, dates.max() ?? latest)
+            } else {
+                self.latestReleaseDate = dates.max()
             }
-            return dates.max()
+        }
+    }
+
+    /// Cache key covering everything the flat list, updatable
+    /// list and install states depend on.
+    private var listCacheKey: String {
+        var parts: [String] = []
+        for item in viewModel.sources {
+            parts.append(item.url.absoluteString)
+            parts.append(item.source?.id.uuidString ?? "-")
+            parts.append(viewModel.isHiddenFromAll(item) ? "h" : "v")
+        }
+        parts.append(searchContext.debouncedQuery)
+        parts.append(String(ignoredUpdatesRevision))
+        for app in sharedModel.apps + sharedModel.hiddenApps + sharedModel.arm32EmuApps {
+            parts.append(app.bundleIdentifier)
+            parts.append(app.version)
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private func refreshListCacheIfNeeded() {
+        let key = listCacheKey
+        guard listCache.key != key else { return }
+        listCache.key = key
+        listCache.states = [:]
+        listCache.flat = flatSourceApps(applyingSearch: true)
+        listCache.updatable = listCache.flat.filter { entry in
+            if case .update = installState(for: entry.app) {
+                return true
+            }
+            return false
+        }
+        if isFiltering {
+            listCache.totalUpdatable = flatSourceApps(applyingSearch: false).filter { entry in
+                if case .update = installState(for: entry.app) {
+                    return true
+                }
+                return false
+            }.count
+        } else {
+            listCache.totalUpdatable = listCache.updatable.count
         }
     }
 
@@ -1100,7 +1164,8 @@ struct LCSourcesView: View {
     /// apps without a release date go last. Search filtering applies the
     /// same way as in grouped mode.
     private var flatFilteredApps: [FlatSourceApp] {
-        flatSourceApps(applyingSearch: true)
+        refreshListCacheIfNeeded()
+        return listCache.flat
     }
 
     private func flatSourceApps(applyingSearch: Bool) -> [FlatSourceApp] {
@@ -1153,22 +1218,14 @@ struct LCSourcesView: View {
     /// install-state judgement as the row button), search-filtered
     /// for the pinned section and the updatable display mode.
     private var updatableEntries: [FlatSourceApp] {
-        flatFilteredApps.filter { entry in
-            if case .update = installState(for: entry.app) {
-                return true
-            }
-            return false
-        }
+        refreshListCacheIfNeeded()
+        return listCache.updatable
     }
 
     /// Unfiltered update count for the tab badge.
     private var totalUpdatableCount: Int {
-        flatSourceApps(applyingSearch: false).filter { entry in
-            if case .update = installState(for: entry.app) {
-                return true
-            }
-            return false
-        }.count
+        refreshListCacheIfNeeded()
+        return listCache.totalUpdatable
     }
 
     private var noAppsView: some View {
@@ -1238,6 +1295,15 @@ struct LCSourcesView: View {
         // Touch the revision so ignoring/unignoring an update
         // recomputes every row, pinned section and tab badge.
         _ = ignoredUpdatesRevision
+        if let cached = listCache.states[app.id] {
+            return cached
+        }
+        let state = computeInstallState(for: app)
+        listCache.states[app.id] = state
+        return state
+    }
+
+    private func computeInstallState(for app: AltStoreSourceApp) -> LCSourceInstallState {
         if app.githubRepository != nil {
             // Bundle identifier unknown until installed: match by
             // app name against the repository name instead.
