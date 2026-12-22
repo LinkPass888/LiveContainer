@@ -33,7 +33,7 @@ private enum LCHomeBackgroundPickTarget: String, Identifiable {
     }
 }
 
-struct LCHomeBackgroundSettingsView: View {
+struct LCHomeBackgroundContentView: View {
     let onError: (String) -> Void
 
     @AppStorage(LCHomeBackgroundAppearance.light.storageKey, store: LCUtils.appGroupUserDefault)
@@ -60,21 +60,12 @@ struct LCHomeBackgroundSettingsView: View {
         !lightFileName.isEmpty || !darkFileName.isEmpty
     }
 
-    var body: some View {
-        Form {
-            Section {
-                content
-            }
-        }
-        .softTopScrollEdge()
-        .navigationTitle("lc.settings.homeBackground".loc)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
     /// The preview and sliders as form rows, so the settings page
     /// can expand them inline instead of pushing a separate page.
-    @ViewBuilder
-    var content: some View {
+    /// This must stay a real view in the hierarchy: reaching into
+    /// a view value for its rows leaves @State unmanaged and the
+    /// photo picker never presents.
+    var body: some View {
                 HStack(alignment: .top, spacing: 20) {
                     phonePreview(target: .light, fileName: lightFileName)
                     phonePreview(target: .dark, fileName: darkFileName)
@@ -311,6 +302,22 @@ struct LCHomeBackgroundSettingsView: View {
             LCHomeBackgroundStore.remove(fileName: darkFileName)
             darkFileName = ""
         }
+    }
+}
+
+/// Standalone page wrapper around the inline content.
+struct LCHomeBackgroundSettingsView: View {
+    let onError: (String) -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                LCHomeBackgroundContentView(onError: onError)
+            }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("lc.settings.homeBackground".loc)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

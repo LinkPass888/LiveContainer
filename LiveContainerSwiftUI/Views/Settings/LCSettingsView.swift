@@ -439,11 +439,10 @@ struct LCSettingsView: View {
             }
 
             Section {
-                LCHomeBackgroundSettingsView { message in
+                LCHomeBackgroundContentView { message in
                     errorInfo = message
                     errorShow = true
                 }
-                .content
                 .modifier(settingsAlerts)
             } header: {
                 Text("lc.settings.homeBackground".loc)
