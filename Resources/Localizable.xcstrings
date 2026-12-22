@@ -86,6 +86,22 @@
         }
       }
     },
+    "lc.settings.category.installSources" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installation & Sources"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装与来源"
+          }
+        }
+      }
+    },
     "lc.settings.category.installSigning" : {
       "extractionState" : "manual",
       "localizations" : {

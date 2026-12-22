@@ -162,6 +162,8 @@ struct LCSettingsView: View {
                             )
                         }
                     }
+                } header: {
+                    Text("lc.settings.category.installSources".loc)
                 }
 
                 // MARK: - Runtime & containers
