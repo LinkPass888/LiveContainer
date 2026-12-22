@@ -171,8 +171,8 @@ struct LCSettingsView: View {
                     Text("lc.settings.dynamicColors.desc".loc)
                 }
 
-                // MARK: - Installation & signing (certificate, signing
-                // options and the GitHub token for repository sources)
+                // MARK: - Installation & signing (certificate and
+                // signing options)
                 Section {
                     NavigationLink {
                         installSigningSettingsPage
@@ -180,6 +180,20 @@ struct LCSettingsView: View {
                         categoryRow(
                             title: "lc.settings.category.installSigning".loc,
                             summary: installSigningSummary
+                        )
+                    }
+                }
+
+                // MARK: - GitHub token (for repository sources)
+                Section {
+                    NavigationLink {
+                        githubTokenSettingsPage
+                    } label: {
+                        categoryRow(
+                            title: "lc.settings.githubToken".loc,
+                            summary: githubTokenIsSet
+                                ? "lc.settings.githubToken.set".loc
+                                : "lc.settings.githubToken.notSet".loc
                         )
                     }
                 }
@@ -402,13 +416,10 @@ struct LCSettingsView: View {
         return "lc.settings.homeBackground.set".loc
     }
 
-    private var installSigningSummary: String {
-        // The second LiveContainer has no certificate section, so the
-        // GitHub token state is the meaningful summary there.
+    private var installSigningSummary: String? {
+        // The second LiveContainer has no certificate section.
         if sharedModel.multiLCStatus == 2 {
-            return githubTokenIsSet
-                ? "lc.settings.githubToken.set".loc
-                : "lc.settings.githubToken.notSet".loc
+            return nil
         }
         return certificateDataFound
             ? "lc.settings.certificate.imported".loc
@@ -481,7 +492,17 @@ struct LCSettingsView: View {
             } footer: {
                 Text("lc.settings.defaultOverwriteInstallDesc".loc)
             }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("lc.settings.category.installSigning".loc)
+        .navigationBarTitleDisplayMode(.inline)
+        .modifier(settingsAlerts)
+    }
 
+    // MARK: - GitHub token
+
+    private var githubTokenSettingsPage: some View {
+        Form {
             Section {
                 if githubTokenIsSet {
                     HStack {
@@ -517,11 +538,37 @@ struct LCSettingsView: View {
             } footer: {
                 Text("lc.settings.githubToken.desc".loc)
             }
+
+            Section {
+                githubTokenStep(1, "lc.settings.githubToken.create.step1".loc)
+                githubTokenStep(2, "lc.settings.githubToken.create.step2".loc)
+                githubTokenStep(3, "lc.settings.githubToken.create.step3".loc)
+                githubTokenStep(4, "lc.settings.githubToken.create.step4".loc)
+                Link(destination: URL(string: "https://github.com/settings/personal-access-tokens/new?name=LiveContainer&description=Read+releases+and+download+IPAs+in+LiveContainer&expires_in=366&contents=read&metadata=read")!) {
+                    Label("lc.settings.githubToken.create.link".loc, systemImage: "arrow.up.forward.square")
+                        .font(.body.weight(.semibold))
+                }
+            } header: {
+                Text("lc.settings.githubToken.create".loc)
+            }
         }
         .softTopScrollEdge()
-        .navigationTitle("lc.settings.category.installSigning".loc)
+        .navigationTitle("lc.settings.githubToken".loc)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(settingsAlerts)
+    }
+
+    private func githubTokenStep(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)")
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Color.white)
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor, in: Circle())
+            Text(text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
     }
 
     // MARK: - JIT

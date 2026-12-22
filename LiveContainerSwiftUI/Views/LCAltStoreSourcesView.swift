@@ -655,6 +655,7 @@ struct LCSourcesView: View {
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
     @ObservedObject public var searchContext: SearchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
+    @State private var isUpdatableExpanded = false
     @State private var selectedAppDetail: SourceAppDetailSelection?
     @State private var isManagingSources = false
     
@@ -679,37 +680,26 @@ struct LCSourcesView: View {
                 } else if displayMode != .grouped {
                     ScrollView {
                         LazyVStack(spacing: 12) {
-                            ForEach(flatEntries) { entry in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                        Text(entry.sourceName)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 8)
-                                        if let releaseDate = entry.latestReleaseDate {
-                                            Text(Self.releaseDateFormatter.string(from: releaseDate))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
+                            // In "all apps" mode the updates sit at
+                            // the top as one expandable banner, like
+                            // a source row; tapping expands the full
+                            // update list above the flat list. The
+                            // updatable mode itself needs no banner.
+                            if displayMode == .allApps && !updatableEntries.isEmpty {
+                                updatableBanner
+                                    .padding(.horizontal)
+                                if isUpdatableExpanded || isFiltering {
+                                    ForEach(updatableEntries, id: \.pinnedId) { entry in
+                                        flatEntryRow(entry)
                                     }
-                                    .padding(.horizontal, 4)
-                                    LCSourceAppBanner(
-                                        app: entry.app,
-                                        source: entry.source,
-                                        installState: installState(for: entry.app),
-                                        installAction: install(app:),
-                                        openAction: openInstalled,
-                                        onSelect: {
-                                            selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
-                                        }
-                                    )
                                 }
-                                .padding(.horizontal)
                             }
 
-                            if flatEntries.isEmpty {
+                            ForEach(displayedFlatEntries) { entry in
+                                flatEntryRow(entry)
+                            }
+
+                            if displayedFlatEntries.isEmpty && updatableEntries.isEmpty {
                                 if displayMode == .updatable && !isFiltering {
                                     noUpdatesView
                                 } else {
@@ -865,6 +855,78 @@ struct LCSourcesView: View {
         }
     }
     
+    /// One flat-list row: source name and release date above the
+    /// app banner. Shared by the flat list and the expanded
+    /// updates banner in "all apps" mode.
+    private func flatEntryRow(_ entry: FlatSourceApp) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(entry.sourceName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let releaseDate = entry.latestReleaseDate {
+                    Text(Self.releaseDateFormatter.string(from: releaseDate))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 4)
+            LCSourceAppBanner(
+                app: entry.app,
+                source: entry.source,
+                installState: installState(for: entry.app),
+                installAction: install(app:),
+                openAction: openInstalled,
+                onSelect: {
+                    selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
+                }
+            )
+        }
+        .padding(.horizontal)
+    }
+
+    /// Expandable updates banner for "all apps" mode: one compact
+    /// tappable row, not a source-style header.
+    private var updatableBanner: some View {
+        Button {
+            withAnimation {
+                isUpdatableExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+                Text("lc.sources.displayMode.updatable".loc)
+                    .font(.headline)
+                    .foregroundColor(.primary)
+                Text("\(updatableEntries.count)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 20, minHeight: 20)
+                    .background(
+                        Capsule()
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                    )
+                Spacer()
+                Image(systemName: isUpdatableExpanded || isFiltering ? "chevron.down" : "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 52)
+            .background {
+                RoundedRectangle(cornerSize: CGSize(width: 22, height: 22))
+                    .fill(Color(uiColor: .secondarySystemBackground))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     /// Grouped mode is a List (the flat modes keep their
     /// ScrollView) so source rows get native swipe actions:
     /// hide from "all" and delete, like RyukSign.
@@ -1015,6 +1077,20 @@ struct LCSourcesView: View {
             return flatFilteredApps
         }
         return updatableEntries
+    }
+
+    /// Flat entries actually listed below the updates banner.
+    /// While the banner is expanded in "all apps" mode, the
+    /// updatable apps move into the expanded area instead of
+    /// appearing twice; collapsing brings them back. Grouped
+    /// mode's pinned section keeps its duplicates.
+    private var displayedFlatEntries: [FlatSourceApp] {
+        guard displayMode == .allApps,
+              isUpdatableExpanded || isFiltering else {
+            return flatEntries
+        }
+        let updatableIds = Set(updatableEntries.map { $0.app.id })
+        return flatEntries.filter { !updatableIds.contains($0.app.id) }
     }
 
     /// Installed apps whose source latest version is newer (same
