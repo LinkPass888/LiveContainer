@@ -656,6 +656,7 @@ struct LCSourcesView: View {
     @ObservedObject public var searchContext: SearchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
     @State private var isUpdatableExpanded = false
+    @State private var ignoredUpdatesRevision = 0
     @State private var selectedAppDetail: SourceAppDetailSelection?
     @State private var isManagingSources = false
     
@@ -759,6 +760,9 @@ struct LCSourcesView: View {
             }
             .onChange(of: totalUpdatableCount) { count in
                 sharedModel.updatableSourceAppCount = count
+            }
+            .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
+                ignoredUpdatesRevision += 1
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1201,6 +1205,9 @@ struct LCSourcesView: View {
     }
     
     private func installState(for app: AltStoreSourceApp) -> LCSourceInstallState {
+        // Touch the revision so ignoring/unignoring an update
+        // recomputes every row, pinned section and tab badge.
+        _ = ignoredUpdatesRevision
         if app.githubRepository != nil {
             // Bundle identifier unknown until installed: match by
             // app name against the repository name instead.
@@ -1778,6 +1785,32 @@ private struct LCSourceAppBanner: View {
         .background {
             RoundedRectangle(cornerSize: CGSize(width: 22, height: 22))
                 .fill(backgroundColor)
+        }
+        .contextMenu {
+            if case .update = installState, let latestVersion = app.latestVersion?.version {
+                Button {
+                    LCIgnoredUpdateStore.ignore(
+                        key: LCIgnoredUpdateStore.key(
+                            bundleIdentifier: app.bundleIdentifier,
+                            githubRepositoryName: app.githubRepository == nil ? nil : app.name
+                        ),
+                        version: latestVersion
+                    )
+                } label: {
+                    Label("lc.sources.ignoreUpdate".loc, systemImage: "bell.slash")
+                }
+                Button {
+                    LCIgnoredUpdateStore.ignore(
+                        key: LCIgnoredUpdateStore.key(
+                            bundleIdentifier: app.bundleIdentifier,
+                            githubRepositoryName: app.githubRepository == nil ? nil : app.name
+                        ),
+                        version: LCIgnoredUpdateStore.ignoreAllVersions
+                    )
+                } label: {
+                    Label("lc.sources.ignoreAppUpdates".loc, systemImage: "bell.slash.fill")
+                }
+            }
         }
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
             // Declared tint wins; only fetch the icon color when

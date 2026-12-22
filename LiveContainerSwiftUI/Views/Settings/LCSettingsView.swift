@@ -41,6 +41,7 @@ struct LCSettingsView: View {
     @State private var certificateDataFound = false
     @State private var githubTokenInput = ""
     @State private var githubTokenIsSet = LCGitHubTokenStore.isSet
+    @State private var ignoredUpdates = LCIgnoredUpdateStore.allIgnored
     
     @StateObject private var certificateImportAlert = YesNoHelper()
     @StateObject private var certificateImportFromBuiltInSideStoreAlert = YesNoHelper()
@@ -142,7 +143,13 @@ struct LCSettingsView: View {
                             errorInfo = message
                             errorShow = true
                         }
-                        .modifier(settingsAlerts)
+                        .onAppear {
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
+            ignoredUpdates = LCIgnoredUpdateStore.allIgnored
+        }
+        .modifier(settingsAlerts)
                     } label: {
                         categoryRow(
                             title: "lc.settings.homeBackground".loc,
@@ -195,6 +202,33 @@ struct LCSettingsView: View {
                                 ? "lc.settings.githubToken.set".loc
                                 : "lc.settings.githubToken.notSet".loc
                         )
+                    }
+                }
+
+                // MARK: - Ignored updates (only when any exist)
+                if !ignoredUpdates.isEmpty {
+                    Section {
+                        ForEach(ignoredUpdates, id: \.key) { entry in
+                            HStack {
+                                Text(ignoredUpdateDisplayName(for: entry.key))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(entry.version == LCIgnoredUpdateStore.ignoreAllVersions
+                                     ? "lc.settings.ignoredUpdates.allVersions".loc
+                                     : entry.version)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    LCIgnoredUpdateStore.unignore(key: entry.key)
+                                } label: {
+                                    Label("lc.common.delete".loc, systemImage: "trash")
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("lc.settings.ignoredUpdates".loc)
                     }
                 }
 
@@ -434,6 +468,18 @@ struct LCSettingsView: View {
     }
 
     // MARK: - Installation & signing
+
+    /// Installed app name for a bundle-identifier key, the
+    /// repository name for a GitHub key, else the key itself.
+    private func ignoredUpdateDisplayName(for key: String) -> String {
+        if key.hasPrefix("github:") {
+            return String(key.dropFirst("github:".count))
+        }
+        let installed = sharedModel.apps + sharedModel.hiddenApps + sharedModel.arm32EmuApps
+        return installed.first {
+            $0.bundleIdentifier.lowercased() == key
+        }?.displayName ?? key
+    }
 
     private var installSigningSettingsPage: some View {
         Form {

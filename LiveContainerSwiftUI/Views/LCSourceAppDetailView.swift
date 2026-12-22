@@ -32,6 +32,8 @@ struct LCSourceAppDetailView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @State private var selectedScreenshotIndex = 0
+    @State private var isUpdateIgnored = false
+    @State private var barTitleOpacity: Double = 0
     @State private var isScreenshotPreviewPresented = false
 
     /// Icon-derived tint (see LCSourceIconColor), fallback
@@ -79,6 +81,14 @@ struct LCSourceAppDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: LCDetailHeaderMinYKey.self,
+                                value: proxy.frame(in: .named("lcSourceDetailScroll")).minY
+                            )
+                        }
+                    }
                 Divider()
                 informationSection
                 if !app.screenshots.isEmpty {
@@ -108,6 +118,17 @@ struct LCSourceAppDetailView: View {
             }
             .padding()
         }
+        .coordinateSpace(name: "lcSourceDetailScroll")
+        .onPreferenceChange(LCDetailHeaderMinYKey.self) { minY in
+            // Header name starts at the content top; fade the
+            // toolbar title in as it scrolls under the bar,
+            // like the Kazumi info page, instead of showing
+            // the name twice.
+            let progress = min(max((-40 - minY) / 30, 0), 1)
+            if abs(progress - barTitleOpacity) > 0.01 {
+                barTitleOpacity = progress
+            }
+        }
         .softTopScrollEdge()
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
             guard dynamicColors,
@@ -120,8 +141,30 @@ struct LCSourceAppDetailView: View {
                 iconColor = loaded
             }
         }
-        .navigationTitle(app.name)
+        .onAppear {
+            isUpdateIgnored = LCIgnoredUpdateStore.isIgnored(
+                key: ignoredUpdateKey,
+                version: latestVersion?.version
+            )
+        }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(app.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .opacity(barTitleOpacity)
+            }
+            if hasIgnoreActions {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        ignoreMenuItems
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+        }
         .fullScreenCover(isPresented: $isScreenshotPreviewPresented) {
             screenshotPreview
         }
@@ -172,6 +215,56 @@ struct LCSourceAppDetailView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minHeight: 100)
+    }
+
+    private var ignoredUpdateKey: String {
+        LCIgnoredUpdateStore.key(
+            bundleIdentifier: app.bundleIdentifier,
+            githubRepositoryName: app.githubRepository == nil ? nil : app.name
+        )
+    }
+
+    private var hasIgnoreActions: Bool {
+        guard latestVersion != nil else { return false }
+        if isUpdateIgnored { return true }
+        if case .update = installState { return true }
+        return false
+    }
+
+    /// Ignore this version's update (a newer release still
+    /// shows), ignore every update for the app, or undo a
+    /// previous ignore. Lives in the toolbar more-menu.
+    @ViewBuilder
+    private var ignoreMenuItems: some View {
+        if let latestVersion {
+            if isUpdateIgnored {
+                Button {
+                    LCIgnoredUpdateStore.unignore(key: ignoredUpdateKey)
+                    isUpdateIgnored = false
+                } label: {
+                    Label("lc.sources.unignoreUpdate".loc, systemImage: "bell")
+                }
+            } else {
+                Button {
+                    LCIgnoredUpdateStore.ignore(
+                        key: ignoredUpdateKey,
+                        version: latestVersion.version
+                    )
+                    isUpdateIgnored = true
+                } label: {
+                    Label("lc.sources.ignoreUpdate".loc, systemImage: "bell.slash")
+                }
+                Button {
+                    LCIgnoredUpdateStore.ignore(
+                        key: ignoredUpdateKey,
+                        version: LCIgnoredUpdateStore.ignoreAllVersions
+                    )
+                    isUpdateIgnored = true
+                } label: {
+                    Label("lc.sources.ignoreAppUpdates".loc, systemImage: "bell.slash.fill")
+                }
+            }
+        }
     }
 
     private var actionTitle: String {
@@ -518,5 +611,12 @@ struct LCSourceAppDetailView: View {
         repoComponents.host = "github.com"
         repoComponents.path = "/\(owner)/\(repo)"
         return repoComponents.url
+    }
+}
+
+private struct LCDetailHeaderMinYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
