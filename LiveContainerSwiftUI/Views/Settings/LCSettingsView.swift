@@ -450,6 +450,7 @@ struct LCSettingsView: View {
         }
         .navigationTitle("lc.settings.interface".loc)
         .navigationBarTitleDisplayMode(.inline)
+        .background(LCInteractivePopDisabler())
     }
 
     /// Ignored updates on their own page: app name, the bundle
@@ -1054,5 +1055,38 @@ private struct LCSettingsAlertsModifier: ViewModifier {
                     certificateImportPasswordAlert.show = false
                 }
             )
+    }
+}
+
+/// Disables only the iOS 26+ full-screen content swipe-back
+/// gesture while the view is on screen, so horizontal slider
+/// drags (blur/dim) starting mid-screen do not pop the page.
+/// The classic left-edge swipe-back stays enabled. Restored on
+/// disappear.
+private struct LCInteractivePopDisabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
+        DispatchQueue.main.async {
+            Self.setContentPopGestureEnabled(false, for: uiViewController)
+        }
+    }
+
+    static func dismantleUIViewController(_ uiViewController: UIViewController, coordinator: ()) {
+        setContentPopGestureEnabled(true, for: uiViewController)
+    }
+
+    private static func setContentPopGestureEnabled(_ enabled: Bool, for viewController: UIViewController) {
+        guard let navigationController = viewController.navigationController else {
+            return
+        }
+        let selector = NSSelectorFromString("interactiveContentPopGestureRecognizer")
+        guard navigationController.responds(to: selector),
+              let gesture = navigationController.perform(selector)?.takeUnretainedValue() as? UIGestureRecognizer else {
+            return
+        }
+        gesture.isEnabled = enabled
     }
 }
