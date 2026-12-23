@@ -34542,13 +34542,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Right edge: swipe left or right in the bottom area to switch between running apps (2+ windows), or swipe diagonally to maximize or restore the front window. Left edge: swipe right in the bottom area to show the Dock."
+            "value" : "Right edge: swipe left or right in the bottom area to switch between running apps (2+ windows), or swipe diagonally to maximize or restore the front window."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "右边缘底部区域左右滑切换多任务 App（至少 2 个窗口），右边缘斜滑切换最大化/还原；左边缘底部区域向右滑显示 Dock。"
+            "value" : "右边缘底部区域左右滑切换多任务 App（至少 2 个窗口），右边缘斜滑切换最大化/还原。"
           }
         }
       }

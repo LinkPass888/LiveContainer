@@ -811,6 +811,7 @@ class AppInfoProvider {
             
             let rightEdgeGesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeSwipe(_:)))
             rightEdgeGesture.edges = .right
+            rightEdgeGesture.delegate = self
             keyWindow.addGestureRecognizer(rightEdgeGesture)
         }
     }
@@ -821,6 +822,21 @@ class AppInfoProvider {
         }
         
         let translation = gesture.translation(in: gesture.view)
+        if gesture.edges == .right && isEdgeGesturesPreferenceEnabled {
+            // The bottom band switches running apps and diagonal swipes
+            // toggle maximize/restore; both belong to
+            // MultitaskEdgeGestureController, not to the dock reveal.
+            if let view = gesture.view {
+                let location = gesture.location(in: view)
+                let startPoint = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+                if MultitaskEdgeGestureController.isInAppSwitchBand(startPoint, in: view.bounds) {
+                    return
+                }
+            }
+            if MultitaskEdgeGestureController.isDiagonalSwipe(dx: translation.x, dy: translation.y) {
+                return
+            }
+        }
         let swipeDistance = abs(translation.x)
         
         if swipeDistance > Constants.edgeSwipeThreshold {
@@ -857,6 +873,23 @@ class AppInfoProvider {
     private func isDockEnabled() -> Bool {
         let multitaskMode = MultitaskMode(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
         return multitaskMode == .virtualWindow
+    }
+}
+
+@available(iOS 16.0, *)
+extension MultitaskDockManager: UIGestureRecognizerDelegate {
+    /// Keep the right-edge dock-reveal gesture out of the bottom band while
+    /// multitask edge gestures are active: swiping there switches running
+    /// apps and must never wake up the hidden dock.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard isEdgeGesturesPreferenceEnabled,
+              let edgeGesture = gestureRecognizer as? UIScreenEdgePanGestureRecognizer,
+              edgeGesture.edges == .right,
+              let view = gestureRecognizer.view else {
+            return true
+        }
+        let location = touch.location(in: view)
+        return !MultitaskEdgeGestureController.isInAppSwitchBand(location, in: view.bounds)
     }
 }
 

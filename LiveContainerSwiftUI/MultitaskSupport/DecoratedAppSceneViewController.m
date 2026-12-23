@@ -7,6 +7,7 @@
 #import "VirtualWindowsHostView.h"
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
+#import <math.h>
 
 @interface DecoratedAppSceneViewController()
 @property(nonatomic) NSArray* activatedVerticalConstraints;
@@ -15,6 +16,8 @@
 @property(nonatomic) CGRect originalFrame;
 @property(nonatomic) UIBarButtonItem *maximizeButton;
 @property(nonatomic) bool isAppTerminationRequested;
+- (CGRect)currentMaxFrame;
+- (CGRect)restoredFrameInMaxFrame:(CGRect)maxFrame;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -102,11 +105,17 @@
     frame.origin = CGPointMake(rootViewCenter.x - frame.size.width / 2, rootViewCenter.y - frame.size.height / 2);
     
     if(_isMaximized) {
-        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-        // save origin as normalized coordinates
-        frame.origin.x /= maxFrame.size.width;
-        frame.origin.y /= maxFrame.size.height;
-        self.originalFrame = frame;
+        CGRect maxFrame = self.view.window ? UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets) : CGRectZero;
+        if (maxFrame.size.width > 1 && maxFrame.size.height > 1) {
+            // save origin as normalized coordinates
+            frame.origin.x /= maxFrame.size.width;
+            frame.origin.y /= maxFrame.size.height;
+            self.originalFrame = frame;
+        } else {
+            // No usable window geometry yet; leave originalFrame empty so
+            // restoring falls back to a centered default window.
+            self.originalFrame = CGRectZero;
+        }
     } else {
         self.view.frame = frame;
     }
@@ -281,11 +290,23 @@
     
     [self.view layoutIfNeeded];
     if (self.isMaximized) {
+        // Flip the state before updating scene settings: any scene settings
+        // diff arriving during the restore animation must not re-apply the
+        // maximized frame.
+        self.isMaximized = NO;
+        UIImage *maximizeImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
+        UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+        self.maximizeButton.image = [maximizeImage imageWithConfiguration:maximizeConfig];
+        
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
             [self updateWindowedFrameWithSettings:settings];
         };
-        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-        CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+        CGRect maxFrame = [self currentMaxFrame];
+        CGRect newFrame = [self restoredFrameInMaxFrame:maxFrame];
+        // When the dock is collapsed while maximized the navigation bar was
+        // hidden and its height constraint set to 0, so it has to be brought
+        // back together with the windowed frame.
+        [self updateVerticalConstraints];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
@@ -294,17 +315,15 @@
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
             
             [self.view layoutIfNeeded];
-        } completion:^(BOOL finished) {
-            self.isMaximized = NO;
-            UIImage *maximizeImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
-            UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-            self.maximizeButton.image = [maximizeImage imageWithConfiguration:maximizeConfig];
-        }];
+        } completion:nil];
     } else {
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
             [self updateMaximizedFrameWithSettings:settings];
         };
         [self updateOriginalFrame];
+        UIImage *restoreImage = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
+        UIImageConfiguration *restoreConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
+        self.maximizeButton.image = [restoreImage imageWithConfiguration:restoreConfig];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
             [self updateVerticalConstraints];
@@ -315,11 +334,7 @@
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
             
             [self.view layoutIfNeeded];
-        } completion:^(BOOL finished) {
-            UIImage *restoreImage = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
-            UIImageConfiguration *restoreConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-            self.maximizeButton.image = [restoreImage imageWithConfiguration:restoreConfig];
-        }];
+        } completion:nil];
     }
 }
 
@@ -568,8 +583,11 @@
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, safeAreaInsets);
     settings.peripheryInsets = UIEdgeInsetsZero;
     settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
+    if (maxFrame.size.width <= 1 || maxFrame.size.height <= 1) {
+        return;
+    }
     
-    CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+    CGRect newFrame = [self restoredFrameInMaxFrame:maxFrame];
     CGPoint center = self.view.center;
     CGRect frame = CGRectZero;
     frame.size.width = MIN(newFrame.size.width, maxFrame.size.width);
@@ -582,9 +600,67 @@
     }];
 }
 
+- (CGRect)currentMaxFrame {
+    UIWindow *window = self.view.window;
+    if (!window) {
+        return self.view.frame;
+    }
+    CGRect windowFrame = window.frame;
+    if (CGRectIsEmpty(windowFrame)) {
+        windowFrame = window.bounds;
+    }
+    CGRect maxFrame = UIEdgeInsetsInsetRect(windowFrame, window.safeAreaInsets);
+    if (maxFrame.size.width <= 1 || maxFrame.size.height <= 1) {
+        return windowFrame;
+    }
+    return maxFrame;
+}
+
+- (CGRect)restoredFrameInMaxFrame:(CGRect)maxFrame {
+    if (maxFrame.size.width <= 1 || maxFrame.size.height <= 1) {
+        return self.view.frame;
+    }
+    CGFloat navBarHeight = 44;
+    CGRect original = self.originalFrame;
+    BOOL hasOriginal = isfinite(original.origin.x) && isfinite(original.origin.y) &&
+                       isfinite(original.size.width) && isfinite(original.size.height) &&
+                       original.size.width > 1 && original.size.height > 1;
+    CGRect frame;
+    if (hasOriginal) {
+        frame.size.width = MIN(original.size.width, maxFrame.size.width);
+        frame.size.height = MIN(original.size.height, maxFrame.size.height);
+        frame.origin.x = original.origin.x * maxFrame.size.width;
+        frame.origin.y = original.origin.y * maxFrame.size.height;
+    } else {
+        // No usable saved windowed frame (e.g. launched directly maximized):
+        // fall back to a centered default window instead of a zero-sized or
+        // fullscreen frame.
+        frame.size.width = MIN(maxFrame.size.width, 320);
+        frame.size.height = MIN(maxFrame.size.height, 480 + navBarHeight);
+        frame.origin.x = CGRectGetMidX(maxFrame) - frame.size.width / 2;
+        frame.origin.y = CGRectGetMidY(maxFrame) - frame.size.height / 2;
+    }
+    CGFloat maxX = CGRectGetMaxX(maxFrame) - frame.size.width;
+    CGFloat maxY = CGRectGetMaxY(maxFrame) - frame.size.height;
+    if (maxX < maxFrame.origin.x) maxX = maxFrame.origin.x;
+    if (maxY < maxFrame.origin.y) maxY = maxFrame.origin.y;
+    frame.origin.x = MAX(maxFrame.origin.x, MIN(frame.origin.x, maxX));
+    frame.origin.y = MAX(maxFrame.origin.y, MIN(frame.origin.y, maxY));
+    if (!hasOriginal) {
+        self.originalFrame = CGRectMake(frame.origin.x / maxFrame.size.width,
+                                        frame.origin.y / maxFrame.size.height,
+                                        frame.size.width,
+                                        frame.size.height);
+    }
+    return frame;
+}
+
 - (void)updateOriginalFrame {
     if(_isMaximized) return;
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+    UIWindow *window = self.view.window;
+    if (!window) return;
+    CGRect maxFrame = UIEdgeInsetsInsetRect(window.frame, window.safeAreaInsets);
+    if (maxFrame.size.width <= 1 || maxFrame.size.height <= 1) return;
     // save origin as normalized coordinates
     self.originalFrame = CGRectMake(self.view.frame.origin.x / maxFrame.size.width, self.view.frame.origin.y / maxFrame.size.height, self.view.frame.size.width, self.view.frame.size.height);
 }
