@@ -18,6 +18,7 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCMaxOneAppOnStage", store: LCUtils.appGroupUserDefault) var onlyOneAppOnStage = false
     @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 80
     @AppStorage("LCHideCollapsedDock", store: LCUtils.appGroupUserDefault) var hideCollapsedDock: Bool = false
+    @AppStorage("LCEnableMultitaskEdgeGestures", store: LCUtils.appGroupUserDefault) var enableEdgeGestures: Bool = true
     @AppStorage("LCRedirectURLToHost", store: LCUtils.appGroupUserDefault) var redirectURLToHost = false
     
     var body: some View {
@@ -61,7 +62,14 @@ struct LCMultitaskSettingView: View {
                     Toggle(isOn: $redirectURLToHost) {
                         Text("lc.settings.redirectURLToHost".loc)
                     }
+                    Toggle(isOn: $enableEdgeGestures) {
+                        Text("lc.settings.enableMultitaskEdgeGestures".loc)
+                    }
 
+                }
+            } footer: {
+                if multitaskMode == .virtualWindow && enableEdgeGestures {
+                    Text("lc.settings.enableMultitaskEdgeGestures.desc".loc)
                 }
             }
             

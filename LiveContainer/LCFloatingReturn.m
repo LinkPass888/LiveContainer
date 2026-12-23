@@ -35,6 +35,7 @@ static NSString *const kFRKeyIdleOpacity = @"LCFloatingReturnIdleOpacity";
 static NSString *const kFRKeyRightSide = @"LCFloatingReturnRightSide";
 static NSString *const kFRKeyYRatio = @"LCFloatingReturnYRatio";
 static NSString *const kFRKeyHiddenApps = @"LCFloatingReturnHiddenApps";
+static NSString *const kFRKeyHideInMultitask = @"LCFloatingReturnHideInMultitask";
 
 typedef NS_ENUM(NSInteger, LCFloatingReturnStyle) {
     LCFloatingReturnStyleCapsule = 0,
@@ -235,6 +236,9 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     // Guest processes only; the host UI overlay is handled by the app
     // itself, and the built-in SideStore keeps its own navigation.
     if (!NSUserDefaults.lcGuestAppId || NSUserDefaults.isSideStore) return NO;
+    // Multitask guests (LiveProcess) hide the floating button by default;
+    // the user can turn this off in the floating button settings.
+    if (NSUserDefaults.isLiveProcess && FRBoolPref(kFRKeyHideInMultitask, YES)) return NO;
     if (!FRBoolPref(kFRKeyEnabled, YES)) return NO;
     // Per-app exclusions are stored by bundle folder name; apps installed
     // later show by default.
@@ -263,6 +267,10 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
 - (void)installIfPossible {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self installIfPossible]; });
+        return;
+    }
+    if (NSUserDefaults.isLiveProcess && FRBoolPref(kFRKeyHideInMultitask, YES)) {
+        self.window.hidden = YES;
         return;
     }
     if (![self shouldShow]) {
@@ -541,6 +549,10 @@ void LCFloatingReturnInstall(void) {
     // instead of a load-time constructor — means the guest identity is
     // already known, and nothing depends on TweakLoader being injected
     // into the guest.
+    // Multitask guests skip installation entirely unless the user opted in.
+    if (NSUserDefaults.isLiveProcess && FRBoolPref(kFRKeyHideInMultitask, YES)) {
+        return;
+    }
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;

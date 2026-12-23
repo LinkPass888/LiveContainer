@@ -22,10 +22,11 @@ enum LCFloatingReturnPrefs {
     static let rightSideKey = "LCFloatingReturnRightSide"
     static let yRatioKey = "LCFloatingReturnYRatio"
     static let hiddenAppsKey = "LCFloatingReturnHiddenApps"
+    static let hideInMultitaskKey = "LCFloatingReturnHideInMultitask"
 
     static func resetToDefaults() {
         let defaults = LCUtils.appGroupUserDefault
-        for key in [enabledKey, showInHostKey, styleKey, appearanceKey,
+        for key in [enabledKey, showInHostKey, hideInMultitaskKey, styleKey, appearanceKey,
                     scaleKey, opacityKey, edgeMarginKey, capsuleWidthKey, capsuleHeightKey, idleOpacityKey,
                     rightSideKey, yRatioKey, hiddenAppsKey] {
             defaults.removeObject(forKey: key)
@@ -249,6 +250,8 @@ struct LCFloatingReturnSettingsView: View {
     private var enabled = true
     @AppStorage(LCFloatingReturnPrefs.showInHostKey, store: LCUtils.appGroupUserDefault)
     private var showInHost = false
+    @AppStorage(LCFloatingReturnPrefs.hideInMultitaskKey, store: LCUtils.appGroupUserDefault)
+    private var hideInMultitask = true
     @AppStorage(LCFloatingReturnPrefs.styleKey, store: LCUtils.appGroupUserDefault)
     private var styleRaw = 0
     @AppStorage(LCFloatingReturnPrefs.appearanceKey, store: LCUtils.appGroupUserDefault)
@@ -285,6 +288,10 @@ struct LCFloatingReturnSettingsView: View {
                 }
                 Toggle(isOn: $showInHost) {
                     Text("lc.floatingReturn.showInHost".loc)
+                }
+                .disabled(!enabled)
+                Toggle(isOn: $hideInMultitask) {
+                    Text("lc.floatingReturn.hideInMultitask".loc)
                 }
                 .disabled(!enabled)
             } footer: {
@@ -417,6 +424,7 @@ struct LCFloatingReturnSettingsView: View {
                 // mirror the defaults into the bound values as well.
                 enabled = true
                 showInHost = false
+                hideInMultitask = true
                 styleRaw = 0
                 appearanceRaw = 0
                 scale = 1.0

@@ -138,6 +138,7 @@ class AppInfoProvider {
 
     @objc public var windowHostingView = VirtualWindowsHostView()
     internal var hostingController: UIHostingController<AnyView>?
+    private var edgeGestureController: MultitaskEdgeGestureController?
 
     public struct Constants {
         // MARK: - Layout & Sizing
@@ -288,6 +289,7 @@ class AppInfoProvider {
         super.init()
         keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
         setupDockView()
+        updateEdgeGestureInstallation()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(userDefaultsDidChange),
@@ -303,6 +305,7 @@ class AppInfoProvider {
     }
     
     deinit {
+        edgeGestureController?.uninstall()
         NotificationCenter.default.removeObserver(self)
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
     }
@@ -320,7 +323,10 @@ class AppInfoProvider {
             self.settingsChanged.toggle()
             if self.isVisible {
                 self.updateDockFrame()
+            } else if let hostingController = self.hostingController {
+                self.applyDockViewHiddenState(hostingController)
             }
+            self.updateEdgeGestureInstallation()
         }
     }
     
@@ -335,8 +341,25 @@ class AppInfoProvider {
         }
     }
 
+    // When the collapsed dock is hidden to the side and "Hide Collapsed Dock"
+    // is on, truly hide the hosting view so its near-invisible (0.01 opacity)
+    // frame no longer blocks touches along the screen edge. The window-level
+    // edge gestures (and the multitask edge gestures) are not part of this
+    // view, so the dock can always be brought back.
+    private var shouldFullyHideDockView: Bool {
+        LCUtils.appGroupUserDefault.bool(forKey: "LCHideCollapsedDock") && isCollapsed && isDockHidden
+    }
+
+    private func applyDockViewHiddenState(_ hostingController: UIHostingController<AnyView>) {
+        let shouldHide = shouldFullyHideDockView
+        if hostingController.view.isHidden != shouldHide {
+            hostingController.view.isHidden = shouldHide
+        }
+    }
+
     private func updateDockFrame(animated: Bool = true) {
         guard let hostingController = hostingController else { return }
+        applyDockViewHiddenState(hostingController)
 
         let screenBounds = keyWindow!.bounds
         let currentDockWidth = self.dockWidth
@@ -473,6 +496,7 @@ class AppInfoProvider {
             self.updateDockFrame(animated: false) 
             
             self.setupEdgeGestureRecognizers()
+            self.updateEdgeGestureInstallation()
             
             hostingController.view.alpha = 0
             let initialScale = Constants.initialScale
@@ -751,6 +775,7 @@ class AppInfoProvider {
         DispatchQueue.main.async {
             self.isDockHidden.toggle()
             self.updateDockFrame()
+            self.setupEdgeGestureRecognizers()
         }
     }
     
@@ -803,6 +828,31 @@ class AppInfoProvider {
         }
     }
     
+    // MARK: - Multitask Edge Gestures
+
+    private var isEdgeGesturesPreferenceEnabled: Bool {
+        let defaults = LCUtils.appGroupUserDefault
+        guard defaults.object(forKey: MultitaskEdgeGestureController.enabledDefaultsKey) != nil else {
+            return true
+        }
+        return defaults.bool(forKey: MultitaskEdgeGestureController.enabledDefaultsKey)
+    }
+
+    private func updateEdgeGestureInstallation() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.updateEdgeGestureInstallation() }
+            return
+        }
+        guard isEdgeGesturesPreferenceEnabled, isDockEnabled(), let window = keyWindow else {
+            edgeGestureController?.uninstall()
+            return
+        }
+        if edgeGestureController == nil {
+            edgeGestureController = MultitaskEdgeGestureController(dockManager: self)
+        }
+        edgeGestureController?.install(on: window)
+    }
+
     // MARK: - Multitask Mode Check
     private func isDockEnabled() -> Bool {
         let multitaskMode = MultitaskMode(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
