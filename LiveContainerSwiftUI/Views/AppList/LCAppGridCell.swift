@@ -202,6 +202,11 @@ struct LCAppGridCell: View {
         }
 
         var actions: [UIMenuElement] = []
+        actions.append(UIAction(
+            title: "\("lc.sources.detail.version".loc) \(model.version)",
+            image: UIImage(systemName: "info.circle"),
+            attributes: .disabled
+        ) { _ in })
         if !model.uiIsShared, model.uiSelectedContainer != nil {
             actions.append(UIAction(
                 title: "lc.appBanner.openDataFolder".loc,
