@@ -139,6 +139,7 @@ class AppInfoProvider {
     @objc public var windowHostingView = VirtualWindowsHostView()
     internal var hostingController: UIHostingController<AnyView>?
     private var edgeGestureController: MultitaskEdgeGestureController?
+    private var restoreButtonController: MultitaskRestoreButtonController?
 
     public struct Constants {
         // MARK: - Layout & Sizing
@@ -289,6 +290,7 @@ class AppInfoProvider {
         super.init()
         keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
         setupDockView()
+        setupRestoreButton()
         updateEdgeGestureInstallation()
         NotificationCenter.default.addObserver(
             self,
@@ -306,6 +308,7 @@ class AppInfoProvider {
     
     deinit {
         edgeGestureController?.uninstall()
+        restoreButtonController?.uninstall()
         NotificationCenter.default.removeObserver(self)
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
     }
@@ -315,6 +318,7 @@ class AppInfoProvider {
             if self.isVisible {
                 self.updateDockFrame()
             }
+            self.restoreButtonController?.windowGeometryDidChange()
         }
     }
     
@@ -326,6 +330,7 @@ class AppInfoProvider {
             } else if let hostingController = self.hostingController {
                 self.applyDockViewHiddenState(hostingController)
             }
+            self.restoreButtonController?.preferencesDidChange()
             self.updateEdgeGestureInstallation()
         }
     }
@@ -338,6 +343,16 @@ class AppInfoProvider {
             self.hostingController = UIHostingController(rootView: dockView)
             self.hostingController?.view.autoresizingMask = [.flexibleTopMargin, .flexibleLeftMargin, .flexibleRightMargin, .flexibleBottomMargin]
             self.hostingController?.view.backgroundColor = .clear
+        }
+    }
+
+    private func setupRestoreButton() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.restoreButtonController == nil,
+                  let window = self.keyWindow else { return }
+            let controller = MultitaskRestoreButtonController(dockManager: self, window: window)
+            self.restoreButtonController = controller
+            controller.refreshVisibility()
         }
     }
 
@@ -466,6 +481,7 @@ class AppInfoProvider {
             } else if self.isVisible {
                 self.updateDockFrame()
             }
+            self.refreshMultitaskRestoreButton()
         }
     }
     
@@ -512,6 +528,7 @@ class AppInfoProvider {
                 hostingController.view.alpha = 1
                 hostingController.view.transform = .identity
             }
+            self.refreshMultitaskRestoreButton()
         }
     }
     
@@ -674,10 +691,14 @@ class AppInfoProvider {
                     view.alpha = 1.0
                     view.transform = .identity
                     view.frame = origFrame
+                },
+                completion: { _ in
+                    self.refreshMultitaskRestoreButton()
                 }
             )
         } else {
             bringViewToFront(view, in: window)
+            refreshMultitaskRestoreButton()
             
             UIView.animate(withDuration: Constants.shortAnimationDuration1, animations: {
                 let scale = Constants.bringToFrontScale
@@ -737,6 +758,7 @@ class AppInfoProvider {
             } else if self.isVisible {
                 self.updateDockFrame()
             }
+            self.refreshMultitaskRestoreButton()
         }
     }
     
@@ -768,6 +790,7 @@ class AppInfoProvider {
                 vc.updateVerticalConstraints()
             }
         }
+        self.refreshMultitaskRestoreButton()
     }
     
     // Toggle dock hide/show state
@@ -869,6 +892,30 @@ class AppInfoProvider {
         edgeGestureController?.install(on: window)
     }
 
+    // MARK: - Host Restore Button
+
+    @objc public func refreshMultitaskRestoreButton() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.refreshMultitaskRestoreButton() }
+            return
+        }
+        restoreButtonController?.refreshVisibility()
+    }
+
+    @objc public func hideMultitaskRestoreButton() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.hideMultitaskRestoreButton() }
+            return
+        }
+        restoreButtonController?.hideTemporarily()
+    }
+
+    /// Whether a touch landed on the host restore button (used by edge
+    /// gestures so dragging it never also triggers a window action).
+    func isTouchOnRestoreButton(_ touch: UITouch) -> Bool {
+        restoreButtonController?.contains(touch: touch) ?? false
+    }
+
     // MARK: - Multitask Mode Check
     private func isDockEnabled() -> Bool {
         let multitaskMode = MultitaskMode(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
@@ -882,6 +929,7 @@ extension MultitaskDockManager: UIGestureRecognizerDelegate {
     /// multitask edge gestures are active: swiping there switches running
     /// apps and must never wake up the hidden dock.
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if isTouchOnRestoreButton(touch) { return false }
         guard isEdgeGesturesPreferenceEnabled,
               let edgeGesture = gestureRecognizer as? UIScreenEdgePanGestureRecognizer,
               edgeGesture.edges == .right,

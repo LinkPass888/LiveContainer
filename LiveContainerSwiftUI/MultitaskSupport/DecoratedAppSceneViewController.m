@@ -250,6 +250,7 @@
 
 - (void)closeWindow {
     _isAppTerminationRequested = true;
+    [MultitaskDockManager.shared hideMultitaskRestoreButton];
     if([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
     } else {
@@ -259,22 +260,29 @@
 
 - (void)minimizeWindow {
     if (self.view.hidden) return;
+    [MultitaskDockManager.shared hideMultitaskRestoreButton];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.alpha = 0;
         self.view.transform = CGAffineTransformMakeScale(0.1, 0.1);
     } completion:^(BOOL finished) {
-        if (!finished) return;
+        if (!finished) {
+            [MultitaskDockManager.shared refreshMultitaskRestoreButton];
+            return;
+        }
         self.view.hidden = YES;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];
+        [MultitaskDockManager.shared refreshMultitaskRestoreButton];
     }];
 }
 
 - (void)minimizeWindowPiP {
+    [MultitaskDockManager.shared hideMultitaskRestoreButton];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.alpha = 0;
     } completion:^(BOOL finished) {
         self.view.hidden = YES;
+        [MultitaskDockManager.shared refreshMultitaskRestoreButton];
     }];
 }
 
@@ -282,7 +290,9 @@
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.hidden = NO;
         self.view.alpha = 1;
-    } completion:nil];
+    } completion:^(BOOL finished) {
+        [MultitaskDockManager.shared refreshMultitaskRestoreButton];
+    }];
 }
 
 - (void)maximizeWindow {
@@ -307,6 +317,7 @@
         // hidden and its height constraint set to 0, so it has to be brought
         // back together with the windowed frame.
         [self updateVerticalConstraints];
+        [MultitaskDockManager.shared refreshMultitaskRestoreButton];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
@@ -335,6 +346,7 @@
             
             [self.view layoutIfNeeded];
         } completion:nil];
+        [MultitaskDockManager.shared refreshMultitaskRestoreButton];
     }
 }
 
@@ -351,6 +363,7 @@
             self.view.hidden = YES;
         } completion:^(BOOL b){
             [self.view removeFromSuperview];
+            [MultitaskDockManager.shared refreshMultitaskRestoreButton];
         }];
         
         if(skipTerminationScreen) {
@@ -500,6 +513,7 @@
     [super touchesBegan:touches withEvent:event];
     // FIXME: how to bring view to front when touching the passthrough view?
     [self.view.superview bringSubviewToFront:self.view];
+    [MultitaskDockManager.shared refreshMultitaskRestoreButton];
 }
 
 - (void)updateVerticalConstraints {

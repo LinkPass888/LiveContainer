@@ -101,14 +101,18 @@ struct LCFloatingReturnButtonView: View {
     let rightSide: Bool
     var capsuleWidth: Double = 22
     var capsuleHeight: Double = 66
+    /// Optional SF Symbol override (e.g. the multitask restore button).
+    /// Nil keeps the floating return button's original icon.
+    var iconSystemName: String? = nil
 
     var body: some View {
         let size = style.size(scale: scale, capsuleWidth: capsuleWidth,
                               capsuleHeight: capsuleHeight)
         let cornerRadius = size.width * 0.5
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let icon = Image(systemName: style == .circle ? "house.fill"
-                          : (rightSide ? "chevron.left" : "chevron.right"))
+        let iconName = iconSystemName ?? (style == .circle ? "house.fill"
+                                        : (rightSide ? "chevron.left" : "chevron.right"))
+        let icon = Image(systemName: iconName)
             .font(.system(size: min(27, max(10, (style == .circle ? 19 : 13) * scale)),
                           weight: .semibold))
             .foregroundStyle(.primary)

@@ -91,6 +91,7 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let window = attachedWindow, touch.type == .direct, !isTouchOnDock(touch) else { return false }
+        if dockManager?.isTouchOnRestoreButton(touch) == true { return false }
         let location = touch.location(in: window)
         let bounds = window.bounds
         guard bounds.width > 0, bounds.height > 0 else { return false }
