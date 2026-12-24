@@ -8,14 +8,13 @@
 //  - Right edge, bottom 83–98% height band, 2+ running apps:
 //      swipe left (inward)  -> previous running app
 //      swipe right (outward) -> next running app
-//  - Right edge, any height, diagonal (|dy/dx| in 0.5...2):
-//      toggle maximize/restore of the frontmost window
 //
-//  The recognizer stays undecided until one of the actions is confirmed, so
-//  taps and vertical scrolling (including dragging a scroll bar along the
-//  right edge) are never interrupted. Once an action is confirmed the
-//  recognizer becomes active with cancelsTouchesInView, which stops the guest
-//  from scrolling while the window maximizes/restores or switches apps.
+//  The recognizer only receives touches that start at the right edge inside
+//  the app-switch band. It stays undecided until one of the actions is
+//  confirmed, so taps and vertical scrolling (including dragging a scroll bar
+//  along the right edge) are never interrupted. Once an action is confirmed
+//  the recognizer becomes active with cancelsTouchesInView, which stops the
+//  guest from scrolling while the window switches apps.
 //
 
 import UIKit
@@ -31,7 +30,6 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
     static let appSwitchBandMaxHeightRatio: CGFloat = 0.98
 
     private static let edgeBandWidth: CGFloat = 28
-    private static let diagonalThreshold: CGFloat = 24
     private static let inwardThreshold: CGFloat = 24
     private static let outwardDistanceThreshold: CGFloat = 12
     private static let outwardDistanceFallbackThreshold: CGFloat = 20
@@ -41,13 +39,6 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
         guard bounds.height > 0 else { return false }
         let ratio = point.y / bounds.height
         return ratio >= appSwitchBandMinHeightRatio && ratio <= appSwitchBandMaxHeightRatio
-    }
-
-    static func isDiagonalSwipe(dx: CGFloat, dy: CGFloat) -> Bool {
-        let absDx = abs(dx), absDy = abs(dy)
-        guard absDx > diagonalThreshold, absDy > diagonalThreshold else { return false }
-        let ratio = absDy / absDx
-        return ratio >= 0.5 && ratio <= 2.0
     }
 
     private weak var dockManager: MultitaskDockManager?
@@ -96,10 +87,11 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
         let bounds = window.bounds
         guard bounds.width > 0, bounds.height > 0 else { return false }
         if gestureRecognizer === rightEdgePan {
-            // The swipe has to start at the right edge; diagonal swipes are
-            // accepted at any height, horizontal ones only inside the bottom
-            // band once the swipe is recognized.
+            // Only touches that start at the right edge inside the bottom
+            // band can switch running apps; the rest of the edge never needs
+            // this recognizer to participate.
             return location.x >= bounds.width - Self.edgeBandWidth
+                && Self.isInAppSwitchBand(location, in: bounds)
         }
         return false
     }
@@ -121,15 +113,7 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
         let dy = translation.y
         let absDx = abs(dx), absDy = abs(dy)
 
-        // 1. Diagonal swipe anywhere on the right edge: toggle maximize.
-        //    Checked first so an ambiguous swipe stays a single action.
-        if Self.isDiagonalSwipe(dx: dx, dy: dy) {
-            triggerFeedback()
-            toggleFrontmostWindowMaximize()
-            return true
-        }
-
-        // 2. Horizontal swipes: bottom band only, with 2+ running apps.
+        // Horizontal swipes: bottom band only, with 2+ running apps.
         guard let dockManager = dockManager, dockManager.apps.count >= 2 else { return false }
         guard Self.isInAppSwitchBand(startPoint, in: window.bounds) else { return false }
 
@@ -162,12 +146,6 @@ final class MultitaskEdgeGestureController: NSObject, UIGestureRecognizerDelegat
         }
         let nextIndex = (currentIndex + step + apps.count) % apps.count
         _ = dockManager.bringMultitaskViewToFront(uuid: apps[nextIndex].appUUID)
-    }
-
-    private func toggleFrontmostWindowMaximize() {
-        guard let frontmost = frontmostWindowView(),
-              let decoratedVC = frontmost._viewDelegate() as? DecoratedAppSceneViewController else { return }
-        decoratedVC.maximizeWindow()
     }
 
     // MARK: - Helpers

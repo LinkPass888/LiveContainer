@@ -103,8 +103,8 @@ final class MultitaskRestoreButtonController: NSObject, UIGestureRecognizerDeleg
     }
 
     /// Whether a touch belongs to the restore button. Used by the edge
-    /// gesture layers so dragging the button never also toggles maximize or
-    /// wakes the hidden dock.
+    /// gesture layers so dragging the button never also switches running apps
+    /// or wakes the hidden dock.
     func contains(touch: UITouch) -> Bool {
         let buttonView = hostingController.view!
         guard isButtonVisible, !buttonView.isHidden, buttonView.window != nil else { return false }

@@ -846,8 +846,7 @@ class AppInfoProvider {
         
         let translation = gesture.translation(in: gesture.view)
         if gesture.edges == .right && isEdgeGesturesPreferenceEnabled {
-            // The bottom band switches running apps and diagonal swipes
-            // toggle maximize/restore; both belong to
+            // The bottom band switches running apps and belongs to
             // MultitaskEdgeGestureController, not to the dock reveal.
             if let view = gesture.view {
                 let location = gesture.location(in: view)
@@ -855,9 +854,6 @@ class AppInfoProvider {
                 if MultitaskEdgeGestureController.isInAppSwitchBand(startPoint, in: view.bounds) {
                     return
                 }
-            }
-            if MultitaskEdgeGestureController.isDiagonalSwipe(dx: translation.x, dy: translation.y) {
-                return
             }
         }
         let swipeDistance = abs(translation.x)
