@@ -90,7 +90,7 @@ private struct AltStoreSourceAppResponse: Decodable {
     let iconURL: String?
     let tintColor: String?
     let website: String?
-    let size: Int64?
+    let size: FlexibleInt64?
     let screenshotURLs: FlexibleScreenshotURLs?
     let screenshots: FlexibleScreenshotURLs?
     let versions: [AltStoreSourceAppVersionResponse]?
@@ -120,6 +120,45 @@ private struct AltStoreSourceAppResponse: Decodable {
         case versions
         case githubRepository
         case githubDefaultBranch
+    }
+}
+
+/// `size` shows up as a JSON number in most sources but as a quoted
+/// string in others (e.g. "25280361" in ESign/全能签 style sources).
+/// Accept both, and turn anything unparseable into nil rather than
+/// failing the whole source decode.
+private struct FlexibleInt64: Decodable {
+    let value: Int64?
+
+    private static let maxDoubleExclusive = 9_223_372_036_854_775_808.0 // 2^63
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let int = try? container.decode(Int64.self) {
+            value = int
+        } else if let double = try? container.decode(Double.self) {
+            value = Self.int64(from: double)
+        } else if let string = try? container.decode(String.self) {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let int = Int64(trimmed) {
+                value = int
+            } else if let double = Double(trimmed) {
+                value = Self.int64(from: double)
+            } else {
+                value = nil
+            }
+        } else {
+            value = nil
+        }
+    }
+
+    private static func int64(from double: Double) -> Int64? {
+        guard double.isFinite,
+              double >= Double(Int64.min),
+              double < maxDoubleExclusive else {
+            return nil
+        }
+        return Int64(double.rounded(.towardZero))
     }
 }
 
@@ -176,7 +215,7 @@ private struct AltStoreSourceAppVersionResponse: Decodable {
     let date: String?
     let localizedDescription: String?
     let downloadURL: String?
-    let size: Int64?
+    let size: FlexibleInt64?
     
     enum CodingKeys: String, CodingKey {
         case version
@@ -544,7 +583,7 @@ enum AltStoreSourceLoader {
             iconURL: url(for: response.iconURL, baseURL: baseURL),
             tintColor: color(from: response.tintColor ?? fallbackTint),
             website: url(for: response.website, baseURL: baseURL),
-            size: response.size,
+            size: response.size?.value,
             screenshots: screenshots,
             versions: versions,
             latestVersion: latest,
@@ -568,7 +607,7 @@ enum AltStoreSourceLoader {
                 releaseDate: parseDate(version.date),
                 localizedDescription: version.localizedDescription,
                 downloadURL: downloadURL,
-                size: version.size
+                size: version.size?.value
             )
         }
     }
