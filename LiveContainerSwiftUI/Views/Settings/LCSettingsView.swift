@@ -56,6 +56,7 @@ struct LCSettingsView: View {
     @AppStorage("LCDefaultOverwriteInstall", store: LCUtils.appGroupUserDefault) var defaultOverwriteInstall = false
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
+    @AppStorage("LCIconColumns", store: LCUtils.appGroupUserDefault) private var iconColumns = SharedModel.isPhone ? 4 : 6
     @AppStorage(LCFloatingReturnPrefs.enabledKey, store: LCUtils.appGroupUserDefault) var floatingReturnEnabled = true
     @AppStorage(LCIconAppearanceMode.storageKey, store: LCUtils.appGroupUserDefault) var iconAppearanceModeRaw: String = ""
     @AppStorage(LCIconAppearanceMode.legacyStorageKey, store: LCUtils.appGroupUserDefault) var legacyDarkModeIcon = false
@@ -425,6 +426,7 @@ struct LCSettingsView: View {
                 NavigationLink("lc.addOns.tabs".loc) {
                     LCTabManagementView()
                 }
+                Stepper("lc.settings.iconColumns %lld".localizeWithFormat(iconColumns), value: $iconColumns, in: 3...(SharedModel.isPhone ? 6 : 10))
             }
 
             Section {

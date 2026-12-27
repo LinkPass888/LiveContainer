@@ -228,17 +228,14 @@ struct LCAppListView : View, LCAppBannerDelegate {
     @State private var isNavigationActive = false
     
     @State private var helpPresent = false
-    
-    @State private var customSortViewPresent = false
 
-    // Rearrange (edit home screen) mode: entered by long-pressing blank
-    // space on the home screen, icons wiggle and can be dropped on any
-    // fixed grid slot, leaving empty slots behind (free placement, no
-    // compaction or shifting of other icons). Slots persist inside the
-    // existing custom sort order, where an empty-string entry is an
-    // empty slot: sortByCustomOrder already skips entries matching no
-    // app, so other sort modes show the compacted order and switching
-    // back to custom restores the layout with its empty slots.
+    // Rearrange (edit layout) mode: entered from the toolbar button or
+    // by long-pressing blank space on the home screen, icons wiggle and
+    // can be dropped on any fixed grid slot, leaving empty slots behind
+    // (free placement, no compaction or shifting of other icons). Slots
+    // persist in the saved layout order, where an empty-string entry is
+    // an empty slot: the layout manager skips entries matching no app
+    // while the slot-aware grid renders gaps for them.
     @State private var isRearranging = false
     @State private var rearrangeSlots: [LCAppModel?] = []
     @State private var rearrangeDirty = false
@@ -248,9 +245,10 @@ struct LCAppListView : View, LCAppBannerDelegate {
     @State private var gridCellFrames: [String: CGRect] = [:]
     
     @EnvironmentObject private var sharedModel : SharedModel
-    @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
+    @EnvironmentObject private var layoutManager : LCAppLayoutManager
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
+    @AppStorage("LCIconColumns", store: LCUtils.appGroupUserDefault) private var iconColumns = SharedModel.isPhone ? 4 : 6
     @LCDarkModeIcon private var darkModeIcon: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -267,16 +265,16 @@ struct LCAppListView : View, LCAppBannerDelegate {
     @State private var isViewAppeared = false
     
     @ObservedObject var searchContext: SearchContext = SearchContext()
-    var sortedApps: [LCAppModel] {
-        return sharedAppSortManager.sortedApps
+    var orderedApps: [LCAppModel] {
+        return layoutManager.apps
     }
     
-    var sortedHiddenApps: [LCAppModel] {
-        return sharedAppSortManager.sortedHiddenApps
+    var orderedHiddenApps: [LCAppModel] {
+        return layoutManager.hiddenApps
     }
     
     var filteredApps: [LCAppModel] {
-        let apps = sortedApps
+        let apps = orderedApps
         if searchContext.debouncedQuery.isEmpty {
             return apps
         } else {
@@ -288,7 +286,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
     }
     
     var filteredHiddenApps: [LCAppModel] {
-        let apps = sortedHiddenApps
+        let apps = orderedHiddenApps
         if searchContext.debouncedQuery.isEmpty || !sharedModel.isHiddenAppUnlocked {
             return apps
         } else {
@@ -301,15 +299,28 @@ struct LCAppListView : View, LCAppBannerDelegate {
     
     // MARK: - Home screen grid / background
 
+    private var clampedIconColumns: Int {
+        let maxColumns = SharedModel.isPhone ? 6 : 10
+        return min(max(iconColumns, 3), maxColumns)
+    }
+
     private var gridColumns: [GridItem] {
-        if SharedModel.isPhone {
-            return Array(repeating: GridItem(.flexible(), spacing: 16), count: 4)
-        }
-        return [GridItem(.adaptive(minimum: 96, maximum: 128), spacing: 20)]
+        let spacing: CGFloat = SharedModel.isPhone
+            ? (clampedIconColumns >= 6 ? 10 : (clampedIconColumns == 5 ? 12 : 16))
+            : 20
+        return Array(repeating: GridItem(.flexible(), spacing: spacing), count: clampedIconColumns)
     }
 
     private var gridIconSize: CGFloat {
-        SharedModel.isPhone ? 60 : 76
+        if SharedModel.isPhone {
+            switch clampedIconColumns {
+            case 3: return 68
+            case 5: return 54
+            case 6: return 46
+            default: return 60
+            }
+        }
+        return clampedIconColumns >= 9 ? 64 : 76
     }
 
     private var homeBackgroundFileName: String {
@@ -333,29 +344,28 @@ struct LCAppListView : View, LCAppBannerDelegate {
         }
     }
 
-    /// Free-placement slots derived from the custom sort order, or nil
-    /// when free placement is not in effect (another sort mode, an
-    /// active search, or no empty slot was ever saved) and the compact
-    /// grid should show instead. Hidden apps never take part: their ids
-    /// in the custom sort order are skipped here and their own section
-    /// below stays compact.
+    /// Free-placement slots derived from the saved layout order, or nil
+    /// when free placement is not in effect (an active search, or no
+    /// empty slot was ever saved) and the compact grid should show
+    /// instead. Hidden apps never take part: their ids in the saved
+    /// layout order are skipped here and their own section below stays
+    /// compact.
     private var customLayoutSlots: [LCAppModel?]? {
-        let manager = sharedAppSortManager
-        guard manager.appSortType == .custom,
-              searchContext.query.isEmpty,
+        let manager = layoutManager
+        guard searchContext.query.isEmpty,
               searchContext.debouncedQuery.isEmpty,
-              manager.customSortOrder.contains("") else {
+              manager.layoutOrder.contains("") else {
             return nil
         }
         var visibleById: [String: LCAppModel] = [:]
         for app in filteredApps {
-            if let id = manager.getUniqueIdentifier(for: app) {
+            if let id = manager.identifier(for: app) {
                 visibleById[id] = app
             }
         }
         var slots: [LCAppModel?] = []
         var placedIds = Set<String>()
-        for entry in manager.customSortOrder {
+        for entry in manager.layoutOrder {
             if entry.isEmpty {
                 slots.append(nil)
             } else if let app = visibleById[entry], !placedIds.contains(entry) {
@@ -369,7 +379,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
         // computed on every render, so it is stable, and entering edit
         // mode materializes it into the saved layout.
         var unplaced = filteredApps.filter { app in
-            guard let id = manager.getUniqueIdentifier(for: app) else {
+            guard let id = manager.identifier(for: app) else {
                 return true
             }
             return !placedIds.contains(id)
@@ -507,31 +517,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
         case .installing:
             return min(max(installProgressPercentage, 0), 1)
         case .awaitingChoice:
-            return nil
-        }
-    }
-
-    /// In the compact grid the placeholder sits where the finished
-    /// app will land under the current sort, instead of always at
-    /// the end: newest-first puts it first, alphabetical by name,
-    /// last-launched after the launched apps (a new app has no
-    /// launch date). Nil means append at the end (default and
-    /// custom order, where new apps land last).
-    private func placeholderInsertBeforeApp(_ pending: PendingInstall) -> LCAppModel? {
-        switch sharedAppSortManager.appSortType {
-        case .installationDate:
-            return filteredApps.first
-        case .alphabetical:
-            return filteredApps.first {
-                $0.appInfo.displayName().localizedStandardCompare(pending.name) == .orderedDescending
-            }
-        case .reverseAlphabetical:
-            return filteredApps.first {
-                $0.appInfo.displayName().localizedStandardCompare(pending.name) == .orderedAscending
-            }
-        case .lastLaunched:
-            return filteredApps.first { $0.appInfo.lastLaunched == nil }
-        case .defaultOrder, .custom:
             return nil
         }
     }
@@ -741,6 +726,13 @@ struct LCAppListView : View, LCAppBannerDelegate {
         rearrangeSlots + Array<LCAppModel?>(repeating: nil, count: editExtraSlotCount)
     }
 
+    private var canEditLayout: Bool {
+        sharedModel.pendingInstall == nil &&
+        searchContext.query.isEmpty &&
+        searchContext.debouncedQuery.isEmpty &&
+        !filteredApps.isEmpty
+    }
+
     private func beginRearranging() {
         // Searching shows the compact filtered grid and never enters
         // edit mode; the hidden section does not take part either.
@@ -748,16 +740,12 @@ struct LCAppListView : View, LCAppBannerDelegate {
         // placeholder is not a rearrangeable slot, and dropping an
         // icon where the new app will land would fight the layout
         // the install is about to join.
-        guard !isRearranging,
-              sharedModel.pendingInstall == nil,
-              searchContext.query.isEmpty,
-              searchContext.debouncedQuery.isEmpty,
-              !filteredApps.isEmpty else {
+        guard !isRearranging, canEditLayout else {
             return
         }
-        // From a free layout, edit its slots; from any other sort mode,
-        // snapshot the order on screen. Nothing is saved (and the sort
-        // mode does not switch to custom) until an icon actually moves.
+        // From a layout with blank slots, edit those slots; otherwise
+        // snapshot the order on screen. Nothing is saved until an icon
+        // actually moves.
         rearrangeSlots = customLayoutSlots ?? filteredApps.map { Optional($0) }
         rearrangeDirty = false
         draggingSlotIndex = nil
@@ -852,7 +840,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
     }
 
     private func saveRearrangeSlots() {
-        let manager = sharedAppSortManager
+        let manager = layoutManager
         var slots = rearrangeSlots
         while let last = slots.last, last == nil {
             slots.removeLast()
@@ -862,18 +850,15 @@ struct LCAppListView : View, LCAppBannerDelegate {
         // then refilled into the first empty slot on the next render,
         // same as a new install.
         let slotIds: [String] = slots.map { slot in
-            slot.flatMap { manager.getUniqueIdentifier(for: $0) } ?? ""
+            slot.flatMap { manager.identifier(for: $0) } ?? ""
         }
         let placedIds = Set(slotIds.filter { !$0.isEmpty })
         // Keep ids that were not on screen (hidden apps) in their
         // previous relative order after the slots.
-        let remainingIds = manager.customSortOrder.filter {
+        let remainingIds = manager.layoutOrder.filter {
             !$0.isEmpty && !placedIds.contains($0)
         }
-        manager.customSortOrder = slotIds + remainingIds
-        if manager.appSortType != .custom {
-            manager.appSortType = .custom
-        }
+        manager.layoutOrder = slotIds + remainingIds
     }
 
     private var hiddenAppsGrid: some View {
@@ -968,16 +953,11 @@ struct LCAppListView : View, LCAppBannerDelegate {
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 20) {
-                            let pending = placeholderPendingInstall
-                            let insertBefore = pending.flatMap { placeholderInsertBeforeApp($0) }
                             ForEach(filteredApps, id: \.self) { app in
-                                if let pending, let insertBefore, app == insertBefore {
-                                    pendingInstallCell(pending)
-                                }
                                 gridCell(for: app)
                             }
                             .transition(.scale)
-                            if let pending, insertBefore == nil {
+                            if let pending = placeholderPendingInstall {
                                 pendingInstallCell(pending)
                             }
                         }
@@ -1175,30 +1155,10 @@ struct LCAppListView : View, LCAppBannerDelegate {
                         }
                         .font(.body.bold())
                     } else {
-                    Menu {
-                        Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
-                            ForEach(AppSortType.allCases, id: \.self) { sortType in
-                                Label(sortType.displayName, systemImage: sortType.systemImage)
-                                    .tag(sortType)
-                            }
+                        Button("lc.appList.editLayout".loc, systemImage: "square.grid.2x2") {
+                            beginRearranging()
                         }
-                        .onChange(of: sharedAppSortManager.appSortType) { newValue in
-                            if sharedAppSortManager.appSortType == .custom {
-                                customSortViewPresent = true
-                            }
-                        }
-                        if sharedAppSortManager.appSortType == .custom {
-                            Divider()
-                            
-                            Button {
-                                customSortViewPresent = true
-                            } label: {
-                                Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
-                            }
-                        }
-                    } label: {
-                        Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
-                    }
+                        .disabled(!canEditLayout)
                     }
                 }
             }
@@ -1335,9 +1295,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
         }
         .sheet(isPresented: $helpPresent) {
             LCHelpView(isPresent: $helpPresent)
-        }
-        .sheet(isPresented: $customSortViewPresent) {
-            LCCustomSortView()
         }
         .onAppear() {
             if !isViewAppeared {

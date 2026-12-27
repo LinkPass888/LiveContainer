@@ -169,70 +169,35 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     func rebuildVisibleApps() {
-        let sorted = sortApps(allApps)
-        visibleApps = sorted.filter { !$0.isHidden }
-        hiddenApps = sorted.filter { $0.isHidden }
+        let arranged = arrangeApps(allApps)
+        visibleApps = arranged.filter { !$0.isHidden }
+        hiddenApps = arranged.filter { $0.isHidden }
     }
 
-    private func sortApps(_ apps: [ShareApp]) -> [ShareApp] {
+    /// Follow the home screen's saved layout order, with the built-in
+    /// SideStore app always last.
+    private func arrangeApps(_ apps: [ShareApp]) -> [ShareApp] {
         let regularApps = apps.filter { !$0.isBuiltInSideStore }
         let sideStoreApps = apps.filter { $0.isBuiltInSideStore }
-        let sortType = sharedDefaults?.string(forKey: "LCAppSortType") ?? "default"
-        let sorted: [ShareApp]
-
-        switch sortType {
-        case "alphabetical":
-            sorted = regularApps.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        case "reverse_alphabetical":
-            sorted = regularApps.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedDescending }
-        case "last_launched":
-            let dated = regularApps.compactMap { app -> (ShareApp, Date)? in
-                guard let lastLaunched = app.lastLaunched else {
-                    return nil
-                }
-                return (app, lastLaunched)
-            }
-            .sorted { $0.1 > $1.1 }
-            .map { $0.0 }
-            let undated = regularApps.filter { $0.lastLaunched == nil }
-            sorted = dated + undated
-        case "installationDate":
-            let dated = regularApps.compactMap { app -> (ShareApp, Date)? in
-                guard let installationDate = app.installationDate else {
-                    return nil
-                }
-                return (app, installationDate)
-            }
-            .sorted { $0.1 > $1.1 }
-            .map { $0.0 }
-            let undated = regularApps.filter { $0.installationDate == nil }
-            sorted = dated + undated
-        case "custom":
-            sorted = sortByCustomOrder(regularApps)
-        default:
-            sorted = regularApps
-        }
-
-        return sorted + sideStoreApps
+        return arrangeByLayoutOrder(regularApps) + sideStoreApps
     }
 
-    private func sortByCustomOrder(_ apps: [ShareApp]) -> [ShareApp] {
-        guard let customSortOrder = sharedDefaults?.array(forKey: "LCCustomSortOrder") as? [String],
-              !customSortOrder.isEmpty else {
-            return apps.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    private func arrangeByLayoutOrder(_ apps: [ShareApp]) -> [ShareApp] {
+        guard let layoutOrder = sharedDefaults?.array(forKey: "LCCustomSortOrder") as? [String],
+              !layoutOrder.isEmpty else {
+            return apps
         }
 
-        var sortedApps: [ShareApp] = []
+        var arrangedApps: [ShareApp] = []
         var remainingApps = apps
-        for uniqueID in customSortOrder {
+        for uniqueID in layoutOrder where !uniqueID.isEmpty {
             if let index = remainingApps.firstIndex(where: { uniqueID == uniqueIdentifier(for: $0) }) {
-                sortedApps.append(remainingApps.remove(at: index))
+                arrangedApps.append(remainingApps.remove(at: index))
             }
         }
 
-        remainingApps.sort { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        sortedApps.append(contentsOf: remainingApps)
-        return sortedApps
+        arrangedApps.append(contentsOf: remainingApps)
+        return arrangedApps
     }
 
     private func uniqueIdentifier(for app: ShareApp) -> String {

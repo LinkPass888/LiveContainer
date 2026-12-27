@@ -119,7 +119,7 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
             LCTabView()
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .environmentObject(DataManager.shared.model)
-                .environmentObject(LCAppSortManager.shared)
+                .environmentObject(LCAppLayoutManager.shared)
         }
         
         if UIApplication.shared.supportsMultipleScenes, #available(iOS 16.1, *) {
