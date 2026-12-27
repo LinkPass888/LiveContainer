@@ -1,0 +1,473 @@
+name: Xcode - Build (Linux ARM64 Experimental)
+
+# Experimental Linux ARM64 build of LiveContainer.
+# Runs only via manual workflow_dispatch so it cannot interfere with the normal
+# macOS `Xcode - Build` workflow (build.yml) until it is proven.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build on Linux ARM64 (experimental)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      scheme: LiveContainer
+      archive_path: archive
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux packaging tools (zip, ldid, dylibify port)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zip unzip
+          fi
+          mkdir -p build/linux-tools
+          # ldid: ProcursusTeam static Linux aarch64 release binary
+          curl -fsSL -o build/linux-tools/ldid \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_aarch64
+          echo "8878c8fb918b4047df94e703346913ba92d5901054095e3d5b7dfa192f9a624e  build/linux-tools/ldid" | sha256sum -c -
+          chmod +x build/linux-tools/ldid
+          build/linux-tools/ldid -h 2>&1 | head -n 1 || true
+          # dylibify: LiveContainer/dylibify only ships a macOS (Mach-O) binary and
+          # its source is Objective-C/macOS-only, so use a faithful Python port of
+          # https://github.com/LiveContainer/dylibify main.m (same Mach-O patches:
+          # MH_EXECUTE -> MH_DYLIB + MH_NO_REEXPORTED_DYLIBS, __PAGEZERO replaced by
+          # LC_ID_DYLIB "@executable_path/<out basename>", dyld info rebase/bind
+          # segment opcodes decremented, chained fixups seg table shifted).
+          cat > build/linux-tools/dylibify.py <<'DYLIBIFY_PY'
+          #!/usr/bin/env python3
+          """dylibify (Linux port)
+
+          Transform any ARM macho executable to a dynamic library.
+          Faithful Python port of LiveContainer/dylibify main.m (Objective-C, macOS-only)
+          so it can run on Linux ARM64 without Foundation / Apple headers.
+
+          Usage: dylibify.py <in> <out>
+          """
+          import os
+          import shutil
+          import struct
+          import sys
+
+          MH_DYLIB = 0x6
+          MH_NO_REEXPORTED_DYLIBS = 0x100000
+
+          LC_SEGMENT = 0x1
+          LC_SEGMENT_64 = 0x19
+          LC_ID_DYLIB = 0xD
+          LC_DYLD_INFO_ONLY = 0x80000022
+          LC_DYLD_CHAINED_FIXUPS = 0x80000034
+
+          REBASE_OPCODE_MASK = 0xF0
+          REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB = 0x20
+          BIND_OPCODE_MASK = 0xF0
+          BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x40
+          BIND_OPCODE_ADD_ADDR_ULEB = 0x60
+          BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB = 0x70
+          BIND_OPCODE_DO_BIND = 0x90
+
+
+          def u32(buf, off):
+              return struct.unpack_from("<I", buf, off)[0]
+
+
+          def patch_mach_header(buf, offset, is64bit):
+              print("[*] Patching filetype & flags")
+              print(f"[-] FILETYPE was 0x{u32(buf, offset + 12):x}")
+              flags_off = offset + (24 if is64bit else 20)
+              print(f"[-] FLAGS were: 0x{u32(buf, flags_off):x}")
+              # Change MH_EXECUTE to MH_DYLIB
+              struct.pack_into("<I", buf, offset + 12, MH_DYLIB)
+              struct.pack_into("<I", buf, flags_off, u32(buf, flags_off) | MH_NO_REEXPORTED_DYLIBS)
+              print(f"[+] FILETYPE is 0x{u32(buf, offset + 12):x}")
+              print(f"[+] FLAGS are: 0x{u32(buf, flags_off):x}")
+
+
+          def patch_pagezero(buf, offset, cmdsize, copied, target):
+              print("\t\t[*] Patching __PAGEZERO")
+              print("\t\t[*] Nullifying")
+              buf[offset:offset + cmdsize] = b"\0" * cmdsize
+
+              name = ("@executable_path/" + os.path.basename(target)).encode()
+              # If it's a FAT binary do not copy the name twice (same as original tool)
+              if copied:
+                  name = b""
+
+              # struct dylib_command: cmd, cmdsize, name.offset, timestamp,
+              # current_version, compatibility_version (6 * uint32 = 24 bytes)
+              struct.pack_into("<IIIIII", buf, offset, LC_ID_DYLIB, cmdsize, 24, 1, 0, 0)
+              data = name[:max(0, cmdsize - 24)] + b"\0"
+              buf[offset + 24:offset + 24 + len(data)] = data
+              print("\t\t[*] Doing the magic")
+
+
+          def patch_dyldinfo(buf, base, rebase_off, rebase_size, bind_off, bind_size,
+                             lazy_bind_off, lazy_bind_size, weak_bind_off, weak_bind_size):
+              if rebase_off != 0:
+                  start = base + rebase_off
+                  for i in range(rebase_size):
+                      b = buf[start + i]
+                      if (b & REBASE_OPCODE_MASK) == REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB:
+                          print(f"\t\t[-] REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB before = 0x{b:x}")
+                          buf[start + i] = (b - 1) & 0xFF  # "-1" -> one less segment
+                          print(f"\t\t[+] REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB now = 0x{buf[start + i]:x}")
+                          break
+
+              for off, size in ((bind_off, bind_size),
+                                (lazy_bind_off, lazy_bind_size),
+                                (weak_bind_off, weak_bind_size)):
+                  if off == 0:
+                      continue
+                  start = base + off
+                  i = 0
+                  while i < size:
+                      b = buf[start + i]
+                      op = b & BIND_OPCODE_MASK
+                      if op == BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB:
+                          print(f"\t\t[-] BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB before = 0x{b:x}")
+                          if (b & 0xF) == 2:
+                              buf[start + i] = (b - 1) & 0xFF
+                          print(f"\t\t[+] BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB now = 0x{buf[start + i]:x}")
+                          while buf[start + i] != BIND_OPCODE_DO_BIND and i < size - 1:
+                              i += 1
+                      elif op == BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM:
+                          while buf[start + i] != 0 and i < size - 1:
+                              i += 1
+                      elif op == BIND_OPCODE_ADD_ADDR_ULEB:
+                          while buf[start + i] != BIND_OPCODE_DO_BIND and i < size - 1:
+                              i += 1
+                      i += 1
+
+
+          def patch_chained_fixups(buf, base, dataoff, datasize):
+              print("[*] Found DYLD_CHAINED_FIXUPS!")
+              if dataoff == 0 or datasize < 28:  # sizeof(struct dyld_chained_fixups_header)
+                  print("\t\t[!] Invalid chained fixups payload")
+                  return
+              fixups_offset = base + dataoff
+              starts_offset = u32(buf, fixups_offset + 4)
+              if starts_offset == 0 or starts_offset + 8 > datasize:
+                  print("\t\t[!] No chained starts to patch")
+                  return
+              starts = fixups_offset + starts_offset
+              seg_count = u32(buf, starts)
+              if seg_count <= 1 or starts_offset + 4 + seg_count * 4 > datasize:
+                  print("\t\t[!] Invalid chained starts segment table")
+                  return
+              print(f"\t\t[-] chained starts seg_count before = {seg_count}")
+              offs = [u32(buf, starts + 4 + 4 * i) for i in range(seg_count)]
+              if offs[0] != 0:
+                  print("\t\t[!] First chained starts entry is not empty; dropping it because it belongs to __PAGEZERO")
+              new_offs = offs[1:] + [0]
+              struct.pack_into("<I", buf, starts, seg_count - 1)
+              for i, v in enumerate(new_offs):
+                  struct.pack_into("<I", buf, starts + 4 + 4 * i, v)
+              print(f"\t\t[+] chained starts seg_count now = {seg_count - 1}")
+
+
+          def patch_arch(buf, base, is64bit, target, copied):
+              """Patch one mach-o image starting at `base`."""
+              patch_mach_header(buf, base, is64bit)
+              header_size = 32 if is64bit else 28
+              ncmds = u32(buf, base + 16)
+              offset = base + header_size
+              print(f"[i] {ncmds} LOAD COMMANDS")
+              for i in range(ncmds):
+                  cmd = u32(buf, offset)
+                  cmdsize = u32(buf, offset + 4)
+                  if is64bit:
+                      if cmd == LC_SEGMENT_64:
+                          segname = bytes(buf[offset + 8:offset + 24]).split(b"\0")[0].decode("latin1")
+                          print(f"\t[i] LC_SEGMENT_64 ({segname})")
+                          if segname == "__PAGEZERO":
+                              patch_pagezero(buf, offset, cmdsize, copied, target)
+                              copied = True
+                      elif cmd == LC_DYLD_INFO_ONLY:
+                          print("[*] Found DYLD_INFO_ONLY!")
+                          (rebase_off, rebase_size, bind_off, bind_size,
+                           weak_bind_off, weak_bind_size, lazy_bind_off, lazy_bind_size,
+                           _, _) = struct.unpack_from("<10I", buf, offset + 8)
+                          patch_dyldinfo(buf, base, rebase_off, rebase_size, bind_off, bind_size,
+                                         lazy_bind_off, lazy_bind_size, weak_bind_off, weak_bind_size)
+                      elif cmd == LC_DYLD_CHAINED_FIXUPS:
+                          dataoff, datasize = struct.unpack_from("<II", buf, offset + 8)
+                          patch_chained_fixups(buf, base, dataoff, datasize)
+                      else:
+                          print(f"[i] LOAD COMMAND {i} = 0x{cmd:x}")
+                  else:
+                      if cmd == LC_SEGMENT:
+                          segname = bytes(buf[offset + 8:offset + 24]).split(b"\0")[0].decode("latin1")
+                          print(f"\t[i] LC_SEGMENT ({segname})")
+                          if segname == "__PAGEZERO":
+                              patch_pagezero(buf, offset, cmdsize, copied, target)
+                              copied = True
+                      elif cmd == LC_DYLD_INFO_ONLY:
+                          print("[*] Found DYLD_INFO_ONLY!")
+                          (rebase_off, rebase_size, bind_off, bind_size,
+                           weak_bind_off, weak_bind_size, lazy_bind_off, lazy_bind_size,
+                           _, _) = struct.unpack_from("<10I", buf, offset + 8)
+                          patch_dyldinfo(buf, base, rebase_off, rebase_size, bind_off, bind_size,
+                                         lazy_bind_off, lazy_bind_size, weak_bind_off, weak_bind_size)
+                      elif cmd == LC_DYLD_CHAINED_FIXUPS:
+                          dataoff, datasize = struct.unpack_from("<II", buf, offset + 8)
+                          patch_chained_fixups(buf, base, dataoff, datasize)
+                      else:
+                          print(f"[i] LOAD COMMAND {i} = 0x{cmd:x}")
+                  if cmdsize == 0:
+                      raise RuntimeError("zero-sized load command")
+                  offset += cmdsize
+              return copied
+
+
+          def dylibify(macho, saveto):
+              if os.path.exists(saveto):
+                  print(f"[!] {saveto} file exists!")
+                  return -1
+              try:
+                  shutil.copyfile(macho, saveto)
+              except OSError as e:
+                  print(f"[!] {e}")
+                  return -1
+
+              with open(saveto, "r+b") as f:
+                  buf = bytearray(f.read())
+
+              magic = u32(buf, 0)
+              print(f"[i] MAGIC = 0x{magic:x}")
+              copied = False
+              if magic == 0xFEEDFACF:
+                  print("[i] 64bit binary")
+                  copied = patch_arch(buf, 0, True, saveto, copied)
+              elif magic == 0xFEEDFACE:
+                  print("[i] 32bit binary")
+                  copied = patch_arch(buf, 0, False, saveto, copied)
+              elif magic == 0xBEBAFECA:
+                  print("[i] FAT binary")
+                  nfat = struct.unpack_from(">I", buf, 4)[0]
+                  print(f"[i] {nfat} ARCHS")
+                  arch_offset = 8  # sizeof(struct fat_header)
+                  for _ in range(nfat):
+                      arch_off = struct.unpack_from(">I", buf, arch_offset)[0]
+                      arch_magic = u32(buf, arch_off)
+                      if arch_magic == 0xFEEDFACF:
+                          print("[i] Found 64bit architecture")
+                          copied = patch_arch(buf, arch_off, True, saveto, copied)
+                      elif arch_magic == 0xFEEDFACE:
+                          print("[i] Found 32bit architecture")
+                          copied = patch_arch(buf, arch_off, False, saveto, copied)
+                      else:
+                          print(f"[!] Unrecognized architecture with MAGIC = 0x{arch_magic:x}")
+                      arch_offset += 20  # sizeof(struct fat_arch)
+              else:
+                  print("[!] Unrecognized file")
+                  return -1
+
+              with open(saveto, "wb") as f:
+                  f.write(buf)
+              return 0
+
+
+          def main():
+              if len(sys.argv) != 3:
+                  print(f"Usage:\n\t{sys.argv[0]} <in> <out>")
+                  return 1
+              return dylibify(sys.argv[1], sys.argv[2])
+
+
+          if __name__ == "__main__":
+              sys.exit(0 if main() == 0 else 1)
+          DYLIBIFY_PY
+          python3 -m py_compile build/linux-tools/dylibify.py
+          echo "Packaging tools ready"
+
+      - name: Build with Xcode on Linux ARM64
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          prepare-swiftpm: "false"
+          timeout: "1800"
+          command: |
+            set -euo pipefail
+            cd /work/workspace
+            xcodebuild archive \
+              -archivePath /work/workspace/archive \
+              -scheme LiveContainer \
+              -project LiveContainer.xcodeproj \
+              -sdk iphoneos \
+              -arch arm64 \
+              -configuration Release \
+              -derivedDataPath /work/workspace/build/derived_data \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY=""
+
+      - name: Create LiveContainer.ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d "${archive_path}.xcarchive/Products/Applications" ]]; then
+            echo "ERROR: ${archive_path}.xcarchive/Products/Applications not found"
+            find . -maxdepth 3 -name "*.xcarchive" || true
+            exit 1
+          fi
+          rm -rf Payload tmp "${scheme}.ipa"
+          # move lc to working folder
+          mv "${archive_path}.xcarchive/Products/Applications" Payload
+          # temporarily move sidestore support framework to tmp before zip
+          mkdir -p tmp
+          mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework ./tmp/
+          # package standalone LiveContainer.ipa
+          zip -qry "${scheme}.ipa" "Payload" -x "._*" -x ".DS_Store" -x "__MACOSX"
+          # put SideStoreSupport back for the SideStore bundle step
+          mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks/
+          ls -la "${scheme}.ipa"
+
+      - name: Upload LiveContainer.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.scheme }}.ipa
+          path: ${{ env.scheme }}.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Bundle SideStore and create LiveContainer+SideStore.ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          LDID="$PWD/build/linux-tools/ldid"
+          DYLIBIFY="$PWD/build/linux-tools/dylibify.py"
+          SS="$PWD/Payload/LiveContainer.app/Frameworks/SideStoreApp.framework"
+
+          # Download SideStore nightly
+          cd tmp
+          curl -fsSL -o SideStore.ipa https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
+          unzip -qo SideStore.ipa
+          cd ..
+
+          # SideStore -> SideStoreApp.framework
+          rm -rf "$SS"
+          mv ./tmp/Payload/SideStore.app "$SS"
+
+          # dylibify + sign the SideStore executable
+          python3 "$DYLIBIFY" "$SS/SideStore" "$SS/SideStore.dylib"
+          rm "$SS/SideStore"
+          mv "$SS/SideStore.dylib" "$SS/SideStore"
+          "$LDID" -S"" "$SS/SideStore"
+          cp ./.github/sidelc/LCAppInfo.plist "$SS/"
+
+          # put sidestore related keys into Info.plist and settings bundle (replaces /usr/libexec/PlistBuddy)
+          python3 - <<'PLIST_PY'
+          import plistlib
+
+
+          def load(p):
+              with open(p, "rb") as f:
+                  return plistlib.load(f)
+
+
+          def dump(p, d):
+              with open(p, "wb") as f:
+                  plistlib.dump(d, f, sort_keys=False)
+
+
+          def add_index(lst, index, value):
+              # Mimic PlistBuddy "Add :path:index ...": insert at index, append if out of range
+              if index <= len(lst):
+                  lst.insert(index, value)
+              else:
+                  lst.append(value)
+
+
+          info_path = "Payload/LiveContainer.app/Info.plist"
+          info = load(info_path)
+
+          info["ALTAppGroups"] = ["group.com.SideStore.SideStore"]
+
+          url_types = info.setdefault("CFBundleURLTypes", [])
+          new_url_types = [
+              {
+                  "CFBundleURLName": "com.kdt.livecontainer.sidestoreurlscheme",
+                  "CFBundleURLSchemes": ["sidestore"],
+              },
+              {
+                  "CFBundleURLName": "com.kdt.livecontainer.sidestorebackupurlscheme",
+                  "CFBundleURLSchemes": ["sidestore-com.kdt.livecontainer"],
+              },
+          ]
+          existing_names = {u.get("CFBundleURLName") for u in url_types if isinstance(u, dict)}
+          for entry in new_url_types:
+              if entry["CFBundleURLName"] not in existing_names:
+                  url_types.append(entry)
+
+          info["INIntentsSupported"] = ["RefreshAllIntent", "ViewAppIntent"]
+          info["NSUserActivityTypes"] = ["RefreshAllIntent", "ViewAppIntent"]
+          dump(info_path, info)
+
+          root_path = "Payload/LiveContainer.app/Settings.bundle/Root.plist"
+          root = load(root_path)
+          specs = root.setdefault("PreferenceSpecifiers", [])
+          if not any(isinstance(s, dict) and s.get("Key") == "LCOpenSideStore" for s in specs):
+              add_index(specs, 3, {
+                  "Type": "PSToggleSwitchSpecifier",
+                  "Title": "Open SideStore",
+                  "Key": "LCOpenSideStore",
+                  "DefaultValue": False,
+              })
+          dump(root_path, root)
+
+          print("[+] Updated Info.plist and Settings.bundle/Root.plist")
+          PLIST_PY
+
+          # copy intents
+          cp "$SS/Intents.intentdefinition" ./Payload/LiveContainer.app/
+          cp "$SS/ViewApp.intentdefinition" ./Payload/LiveContainer.app/
+          rm -rf ./Payload/LiveContainer.app/Metadata.appintents
+          cp -r "$SS/Metadata.appintents" ./Payload/LiveContainer.app/Metadata.appintents
+          sed -i 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' ./Payload/LiveContainer.app/Metadata.appintents/extract.actionsdata
+          sed -i 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' ./Payload/LiveContainer.app/Metadata.appintents/extract.actionsdata
+
+          # AltWidgetExtension -> LiveWidgetExtension
+          rm -rf ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex
+          mv "$SS/PlugIns/AltWidgetExtension.appex" ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex
+          python3 - <<'WIDGET_PY'
+          import plistlib
+          p = "Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/Info.plist"
+          with open(p, "rb") as f:
+              d = plistlib.load(f)
+          d["CFBundleIdentifier"] = "com.kdt.livecontainer.LiveWidget"
+          d["CFBundleExecutable"] = "LiveWidgetExtension"
+          with open(p, "wb") as f:
+              plistlib.dump(d, f, sort_keys=False)
+          WIDGET_PY
+          mv ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/AltWidgetExtension ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
+
+          # Sign
+          rm -rf .zsign_cache
+          find Payload -type d -name "_CodeSignature" -prune -exec rm -rf {} +
+          "$LDID" -S.github/sidelc/LiveWidgetExtension_adhoc.xml ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
+
+          # package
+          rm -f "${scheme}+SideStore.ipa"
+          zip -qry "${scheme}+SideStore.ipa" "Payload" -x "._*" -x ".DS_Store" -x "__MACOSX"
+          ls -la "${scheme}+SideStore.ipa"
+
+      - name: Upload LiveContainer+SideStore.ipa
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.scheme }}+SideStore.ipa
+          path: ${{ env.scheme }}+SideStore.ipa
+          if-no-files-found: ignore
+          retention-days: 7
