@@ -212,7 +212,7 @@ struct LCFloatingReturnHostOverlay: View {
                                         dragOffset = .zero
                                     }
                                 } else {
-                                    sharedModel.selectedTab = .apps
+                                    sharedModel.selectedTab = "apps"
                                 }
                                 dragging = false
                                 scheduleIdle()

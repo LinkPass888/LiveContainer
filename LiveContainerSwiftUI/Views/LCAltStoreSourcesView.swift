@@ -931,18 +931,18 @@ struct LCSourcesView: View {
             }
         }
         .onAppear {
-            if sharedModel.selectedTab == .sources {
+            if sharedModel.selectedTab == "sources" {
                 loadSourcesAfterTabAnimation()
             }
             if !isViewAppeared {
-                guard sharedModel.selectedTab == .sources, let link = sharedModel.deepLink else { return }
+                guard sharedModel.selectedTab == "sources", let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
                 handleURL(url: link)
                 isViewAppeared = true
             }
         }
         .onChange(of: sharedModel.selectedTab) { tab in
-            if tab == .sources {
+            if tab == "sources" {
                 loadSourcesAfterTabAnimation()
             }
         }
@@ -951,7 +951,7 @@ struct LCSourcesView: View {
             expandedSources = expandedSources.intersection(newSet)
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .sources, let link else { return }
+            guard sharedModel.selectedTab == "sources", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
@@ -961,7 +961,7 @@ struct LCSourcesView: View {
     /// switch froze the tab animation; let it finish first.
     private func loadSourcesAfterTabAnimation() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            if sharedModel.selectedTab == .sources {
+            if sharedModel.selectedTab == "sources" {
                 viewModel.loadSourcesIfNeeded()
             }
         }
@@ -1459,7 +1459,11 @@ struct LCSourcesView: View {
         }
         sharedModel.pendingInstall = pending
         withAnimation {
-            DataManager.shared.model.selectedTab = .apps
+            // If the user hid the Apps tab, stay put; the pending
+            // install is still picked up when the tab is shown again.
+            if sharedModel.tabLayout.isVisible("apps") {
+                DataManager.shared.model.selectedTab = "apps"
+            }
         }
     }
     
@@ -1483,7 +1487,7 @@ struct LCSourcesView: View {
                     }
                 }
                 if let sourceUrl {
-                    DataManager.shared.model.selectedTab = .sources
+                    DataManager.shared.model.selectedTab = "sources"
                     Task { await handleAddSource(sourceUrl) }
                 }
             }

@@ -83,7 +83,7 @@ struct LCSettingsView: View {
     
     @State var store : Store = .Unknown
     
-    @AppStorage("LCLoadTweaksToSelf") var injectToLCItelf = false
+    @AppStorage("LCLoadTweaksToSelfv2") var injectToLCItelf = false
     @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
     @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
@@ -203,7 +203,10 @@ struct LCSettingsView: View {
                             Text("lc.appBanner.multitask".loc)
                         }
                     }
-                    if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                    NavigationLink("lc.addOns.title".loc) {
+                        LCAddOnsView()
+                    }
+                    if LCSharedUtils.appGroupID() != nil {
                         NavigationLink {
                             LCMultiLCManagementView()
                         } label: {
@@ -355,14 +358,14 @@ struct LCSettingsView: View {
         .onAppear() {
             ignoredUpdates = LCIgnoredUpdateStore.allIgnored
             if !isViewAppeared {
-                guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
+                guard sharedModel.selectedTab == "settings", let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
                 handleURL(url: link)
                 isViewAppeared = true
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .settings, let link else { return }
+            guard sharedModel.selectedTab == "settings", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
@@ -418,6 +421,12 @@ struct LCSettingsView: View {
     /// preview and sliders expanded inline.
     private var appearanceSettingsPage: some View {
         Form {
+            Section {
+                NavigationLink("lc.addOns.tabs".loc) {
+                    LCTabManagementView()
+                }
+            }
+
             Section {
                 Toggle(isOn: $dynamicColors) {
                     Text("lc.settings.dynamicColors".loc)

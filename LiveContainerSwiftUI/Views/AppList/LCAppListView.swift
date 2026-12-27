@@ -30,6 +30,39 @@ class SearchContext: ObservableObject {
     }
 }
 
+/// Class-based shim for `LCAppModelDelegate`. Upstream made that
+/// protocol class-bound for add-ons, while this SwiftUI view is a
+/// struct and cannot conform to it. The closures forward to the
+/// view's state, so one shim kept in `@StateObject` serves every app.
+@MainActor
+final class LCAppListModelDelegate: NSObject, ObservableObject, LCAppModelDelegate {
+    var onCloseNavigationView: (() -> Void)?
+    var onJitLaunch: ((String, UInt) async -> Void)?
+    var onJitLaunchScript: ((String, String, UInt) async -> Void)?
+    var onJitLaunchPID: ((Int, String?, String) async -> Void)?
+    var onShowRunWhenMultitaskAlert: (() async -> Bool)?
+
+    func closeNavigationView() {
+        onCloseNavigationView?()
+    }
+
+    func jitLaunch(appName: String, classicMode: UInt) async {
+        await onJitLaunch?(appName, classicMode)
+    }
+
+    func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async {
+        await onJitLaunchScript?(script, appName, classicMode)
+    }
+
+    func jitLaunch(withPID pid: Int, withScript script: String?, appName: String) async {
+        await onJitLaunchPID?(pid, script, appName)
+    }
+
+    func showRunWhenMultitaskAlert() async -> Bool {
+        await onShowRunWhenMultitaskAlert?() ?? false
+    }
+}
+
 /// Cell frames in the app grid coordinate space, used to work out which
 /// slot a dragged icon is hovering over while rearranging. Keyed by
 /// "slot-<index>" so empty slots report frames too.
@@ -157,7 +190,8 @@ struct AppReplaceOption : Hashable {
     var appToReplace: LCAppModel?
 }
 
-struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
+struct LCAppListView : View, LCAppBannerDelegate {
+    @StateObject private var modelDelegate = LCAppListModelDelegate()
     @State var didAppear = false
     // ipa choosing stuff
     @State var choosingIPA = false
@@ -516,6 +550,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // Per-install identity so the next install gets a fresh cell
         // (icon state included) instead of reusing the previous one.
         .id(pending.id)
+    }
+
+    /// Handle a request queued by an add-on or the InstallAppNotification
+    /// handler (open a URL or install an IPA). Our own URL dispatch keeps
+    /// using `deepLink`; this path is what upstream's tab view uses.
+    private func consumeAppRequest() {
+        guard let request = sharedModel.appRequest else { return }
+        sharedModel.appRequest = nil
+        switch request {
+        case .open(let url):
+            handleURL(url: url)
+        case .install(let url):
+            Task { await installFromUrl(urlStr: url.absoluteString) }
+        }
     }
 
     /// Clear the placeholder only if it is still the install that
@@ -1030,6 +1078,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // bring the placeholder into view once the tab
                 // switch has settled.
                 consumePendingInstall()
+                consumeAppRequest()
                 if let pendingId = sharedModel.pendingInstall?.id {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                         withAnimation {
@@ -1059,6 +1108,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                 }
+            }
+            .onChange(of: sharedModel.appRequest) { _ in
+                consumeAppRequest()
             }
             .onChange(of: searchContext.query) { query in
                 // Searching always shows the compact filtered grid.
@@ -1095,7 +1147,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 ToolbarItem(placement: .topBarLeading) {
                     if(UserDefaults.sideStoreExist()) {
                         Button {
-                            LCUtils.openSideStore(delegate: self)
+                            LCUtils.openSideStore(delegate: modelDelegate)
                         } label: {
                             IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(darkModeIcon))
                                 .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight, height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
@@ -1294,14 +1346,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UserDefaults.standard.set(nil, forKey: "webPageToOpen")
                 }
                 
-                guard sharedModel.selectedTab == .apps, let link = sharedModel.deepLink else { return }
+                guard sharedModel.selectedTab == "apps", let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
                 handleURL(url: link)
                 isViewAppeared = true
             }
         }
         .onChange(of: sharedModel.deepLink) { link in
-            guard sharedModel.selectedTab == .apps, let link else { return }
+            guard sharedModel.selectedTab == "apps", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
         }
@@ -1370,11 +1422,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
     }
     func onAppear() {
+        modelDelegate.onCloseNavigationView = {
+            closeNavigationView()
+        }
+        modelDelegate.onJitLaunch = { appName, classicMode in
+            await jitLaunch(appName: appName, classicMode: classicMode)
+        }
+        modelDelegate.onJitLaunchScript = { script, appName, classicMode in
+            await jitLaunch(withScript: script, appName: appName, classicMode: classicMode)
+        }
+        modelDelegate.onJitLaunchPID = { pid, script, appName in
+            await jitLaunch(withPID: pid, withScript: script, appName: appName)
+        }
+        modelDelegate.onShowRunWhenMultitaskAlert = {
+            await showRunWhenMultitaskAlert()
+        }
         for app in sharedModel.apps {
-            app.delegate = self
+            app.delegate = modelDelegate
         }
         for app in sharedModel.hiddenApps {
-            app.delegate = self
+            app.delegate = modelDelegate
         }
         didAppear = true
     }
@@ -1708,7 +1775,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         DispatchQueue.main.async {
             if let appToReplace {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
+                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: modelDelegate)
                 
                 if appToReplace.uiIsHidden {
                     sharedModel.hiddenApps.removeAll { $0 == appToReplace }
@@ -1719,7 +1786,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
 
             } else {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
+                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: modelDelegate)
                 sharedModel.apps.append(newAppModel)
                 
                 // add url schemes
@@ -2051,31 +2118,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    func changeAppVisibility(app: LCAppModel) {
-        DispatchQueue.main.async {
-            if app.appInfo.isHidden {
-                sharedModel.apps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.hiddenApps.contains(app) {
-                    sharedModel.hiddenApps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .removeObjects(in: app.appInfo.urlSchemes() as! [Any])
-            } else {
-                sharedModel.hiddenApps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.apps.contains(app) {
-                    sharedModel.apps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .addObjects(from: app.appInfo.urlSchemes() as! [Any])
-            }
-            
-        }
-    }
-    
     func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil) async {
         if bundleId == "" {
             return
@@ -2223,8 +2265,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    func showRunWhenMultitaskAlert() async -> Bool? {
-        return await runWhenMultitaskAlert.open()
+    func showRunWhenMultitaskAlert() async -> Bool {
+        return await runWhenMultitaskAlert.open() ?? false
     }
     
     func installMdm(data: Data) {
@@ -2263,7 +2305,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         if url.scheme == "sidestore" && UserDefaults.sideStoreExist() {
             UserDefaults.standard.setValue(url.absoluteString, forKey: "launchAppUrlScheme")
-            LCUtils.openSideStore(delegate: self)
+            LCUtils.openSideStore(delegate: modelDelegate)
             return
         }
         
