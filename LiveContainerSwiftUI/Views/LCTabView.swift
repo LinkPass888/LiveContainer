@@ -191,7 +191,7 @@ struct LCTabView: View {
             }
             sharedModel.deepLink = url
         default:
-            LCUITweakHelper.handleURL(url)
+            LCUITweakHelper.handle(url)
         }
     }
     
