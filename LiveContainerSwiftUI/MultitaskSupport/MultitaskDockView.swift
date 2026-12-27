@@ -138,6 +138,7 @@ class AppInfoProvider {
 
     @objc public var windowHostingView = VirtualWindowsHostView()
     internal var hostingController: UIHostingController<AnyView>?
+    private var didForceHideDockView = false
     private var edgeGestureController: MultitaskEdgeGestureController?
     private var restoreButtonController: MultitaskRestoreButtonController?
 
@@ -367,8 +368,14 @@ class AppInfoProvider {
 
     private func applyDockViewHiddenState(_ hostingController: UIHostingController<AnyView>) {
         let shouldHide = shouldFullyHideDockView
-        if hostingController.view.isHidden != shouldHide {
-            hostingController.view.isHidden = shouldHide
+        if shouldHide {
+            if !hostingController.view.isHidden {
+                hostingController.view.isHidden = true
+                didForceHideDockView = true
+            }
+        } else if didForceHideDockView {
+            hostingController.view.isHidden = false
+            didForceHideDockView = false
         }
     }
 
