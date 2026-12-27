@@ -437,7 +437,7 @@ struct LCFloatingReturnSettingsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    /// Preview with a screen-edge guide line on the button's side; the line
+    /// Preview with a screen-edge guide line fixed on the right; the line
     /// stays put while the button slides away by the edge margin.
     private var preview: some View {
         let margin = style.effectiveEdgeMargin(stored: edgeMargin)
@@ -446,7 +446,7 @@ struct LCFloatingReturnSettingsView: View {
         let previewHeight = max(buttonHeight + 32, 96)
         return HStack {
             Spacer()
-            ZStack(alignment: rightSide ? .trailing : .leading) {
+            ZStack(alignment: .trailing) {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(Color.secondary.opacity(0.5))
                     .frame(width: 2, height: previewHeight)
@@ -455,10 +455,9 @@ struct LCFloatingReturnSettingsView: View {
                                            capsuleHeight: capsuleHeight)
                     .opacity(opacity)
                     .environment(\.colorScheme, appearance.colorScheme ?? colorScheme)
-                    .padding(rightSide ? Edge.Set.trailing : Edge.Set.leading, margin + 2)
+                    .padding(.trailing, margin + 2)
             }
-            .frame(width: 140, height: previewHeight,
-                   alignment: rightSide ? .trailing : .leading)
+            .frame(width: 140, height: previewHeight, alignment: .trailing)
             Spacer()
         }
         .listRowBackground(Color.clear)
