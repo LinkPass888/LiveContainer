@@ -303,16 +303,7 @@ struct LCFloatingReturnSettingsView: View {
             }
 
             Section {
-                HStack {
-                    Spacer()
-                    LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide,
-                                               capsuleWidth: capsuleWidth,
-                                               capsuleHeight: capsuleHeight)
-                        .opacity(opacity)
-                        .environment(\.colorScheme, appearance.colorScheme ?? colorScheme)
-                    Spacer()
-                }
-                .listRowBackground(Color.clear)
+                preview
                 Picker(selection: Binding(
                     get: { style.rawValue },
                     set: { styleRaw = $0 }
@@ -445,6 +436,33 @@ struct LCFloatingReturnSettingsView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+
+    /// Preview with a screen-edge guide line on the button's side; the line
+    /// stays put while the button slides away by the edge margin.
+    private var preview: some View {
+        let margin = style.effectiveEdgeMargin(stored: edgeMargin)
+        let buttonHeight = style.size(scale: scale, capsuleWidth: capsuleWidth,
+                                     capsuleHeight: capsuleHeight).height
+        let previewHeight = max(buttonHeight + 32, 96)
+        return HStack {
+            Spacer()
+            ZStack(alignment: rightSide ? .trailing : .leading) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.secondary.opacity(0.5))
+                    .frame(width: 2, height: previewHeight)
+                LCFloatingReturnButtonView(style: style, scale: scale, rightSide: rightSide,
+                                           capsuleWidth: capsuleWidth,
+                                           capsuleHeight: capsuleHeight)
+                    .opacity(opacity)
+                    .environment(\.colorScheme, appearance.colorScheme ?? colorScheme)
+                    .padding(rightSide ? Edge.Set.trailing : Edge.Set.leading, margin + 2)
+            }
+            .frame(width: 140, height: previewHeight,
+                   alignment: rightSide ? .trailing : .leading)
+            Spacer()
+        }
+        .listRowBackground(Color.clear)
+    }
 
     private var visibleApps: [LCAppModel] {
         (sharedModel.apps + sharedModel.hiddenApps + sharedModel.arm32EmuApps)
