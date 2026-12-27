@@ -370,11 +370,22 @@ final class AltStoreSourcesViewModel: ObservableObject {
         }
         sources = updated
 
+        let maxConcurrency = 6
         let urls = updated.map { $0.url }
         await withTaskGroup(of: Void.self) { group in
-            for url in urls {
-                group.addTask { [weak self] in
-                    await self?.refreshSource(url: url)
+            var iterator = urls.makeIterator()
+            for _ in 0..<min(maxConcurrency, urls.count) {
+                if let url = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.refreshSource(url: url)
+                    }
+                }
+            }
+            while await group.next() != nil {
+                if let url = iterator.next() {
+                    group.addTask { [weak self] in
+                        await self?.refreshSource(url: url)
+                    }
                 }
             }
         }
