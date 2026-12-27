@@ -10,6 +10,9 @@ import SwiftUI
 import UIKit
 import CryptoKit
 
+/// Whether loaded sources refresh automatically; on when unset.
+private let altStoreSourcesAutoRefreshDefaultsKey = "LCAltStoreSourcesAutoRefresh"
+
 struct AltStoreSourceAppVersion: Identifiable, Hashable {
     let id = UUID()
     let version: String
@@ -279,11 +282,20 @@ final class AltStoreSourcesViewModel: ObservableObject {
 
     private let cacheDirectoryName = "AltStoreSourceCache"
     private var hasLoadedSources = false
+
+    /// Auto-refresh is on unless the user turned it off; only an
+    /// explicit false stored value disables it.
+    var isAutoRefreshEnabled: Bool {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: altStoreSourcesAutoRefreshDefaultsKey) == nil
+            || defaults.bool(forKey: altStoreSourcesAutoRefreshDefaultsKey)
+    }
     
     func loadSourcesIfNeeded() {
         guard !hasLoadedSources else { return }
         hasLoadedSources = true
         loadStoredSources()
+        guard isAutoRefreshEnabled else { return }
         Task {
             await refreshAllSources()
         }
@@ -342,14 +354,30 @@ final class AltStoreSourcesViewModel: ObservableObject {
     }
     
     func refreshAllSources() async {
-        guard !sources.isEmpty else {
+        guard !isRefreshingAll, !sources.isEmpty else {
             return
         }
         isRefreshingAll = true
-        for url in sources.map({ $0.url }) {
-            await refreshSource(url: url)
+        defer { isRefreshingAll = false }
+
+        // Mark every source loading up front and fetch them
+        // concurrently, so all rows show their spinner at once
+        // instead of waiting behind a slow source ahead of them.
+        var updated = sources
+        for index in updated.indices {
+            updated[index].isLoading = true
+            updated[index].error = nil
         }
-        isRefreshingAll = false
+        sources = updated
+
+        let urls = updated.map { $0.url }
+        await withTaskGroup(of: Void.self) { group in
+            for url in urls {
+                group.addTask { [weak self] in
+                    await self?.refreshSource(url: url)
+                }
+            }
+        }
     }
     
     private func refreshSource(url: URL) async {
@@ -722,7 +750,8 @@ struct LCSourcesView: View {
     }()
 
     @AppStorage("lcSourcesDisplayMode") private var displayMode: LCSourcesDisplayMode = .grouped
-    @StateObject private var viewModel = AltStoreSourcesViewModel()
+    @AppStorage(altStoreSourcesAutoRefreshDefaultsKey) private var autoRefreshSources = true
+    @ObservedObject var viewModel: AltStoreSourcesViewModel
     @State private var errorMessage: String?
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
     @ObservedObject public var searchContext: SearchContext = SearchContext()
@@ -740,6 +769,12 @@ struct LCSourcesView: View {
     @EnvironmentObject private var sharedModel : SharedModel
     
     @State private var isViewAppeared = false
+    
+    /// The view model is owned by `LCTabView` so sources load and
+    /// auto-refresh on cold start, before this tab is opened.
+    init(viewModel: AltStoreSourcesViewModel) {
+        _viewModel = ObservedObject(wrappedValue: viewModel)
+    }
     
     var body: some View {
         NavigationView {
@@ -780,8 +815,7 @@ struct LCSourcesView: View {
                             app: selectedAppDetail.app,
                             source: selectedAppDetail.source,
                             installState: installState(for: selectedAppDetail.app),
-                            onInstall: install(pending:),
-                            onOpen: openInstalled
+                            onInstall: install(pending:)
                         )
                     }
                 } label: {
@@ -823,6 +857,8 @@ struct LCSourcesView: View {
                                     .tag(mode)
                             }
                         }
+                        Divider()
+                        Toggle("lc.sources.autoRefresh".loc, isOn: $autoRefreshSources)
                     } label: {
                         Label("lc.sources.displayMode".loc, systemImage: displayMode.systemImage)
                     }
@@ -887,7 +923,6 @@ struct LCSourcesView: View {
             if sharedModel.selectedTab == .sources {
                 loadSourcesAfterTabAnimation()
             }
-            expandedSources = []
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .sources, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
@@ -992,7 +1027,6 @@ struct LCSourcesView: View {
                 source: entry.source,
                 installState: installState(for: entry.app),
                 installAction: install(app:),
-                openAction: openInstalled,
                 onSelect: {
                     selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
                 }
@@ -1081,7 +1115,6 @@ struct LCSourcesView: View {
                             source: entry.source,
                             installState: installState(for: entry.app),
                             installAction: install(app:),
-                            openAction: openInstalled,
                             onSelect: {
                                 selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
                             }
@@ -1103,7 +1136,6 @@ struct LCSourcesView: View {
                     onRefresh: { Task { await viewModel.refreshSource(item) } },
                     onInstall: install(app:),
                     installState: installState(for:),
-                    onOpen: openInstalled,
                     onSelect: { app, source in
                         selectedAppDetail = SourceAppDetailSelection(app: app, source: source)
                     },
@@ -1343,6 +1375,13 @@ struct LCSourcesView: View {
     }
 
     private func computeInstallState(for app: AltStoreSourceApp) -> LCSourceInstallState {
+        Self.installState(for: app, sharedModel: sharedModel)
+    }
+
+    /// Install-button state for one source app. Shared by the list
+    /// rows and by the tab badge count, which is also computed on
+    /// cold start before this view has ever appeared.
+    static func installState(for app: AltStoreSourceApp, sharedModel: SharedModel) -> LCSourceInstallState {
         if app.githubRepository != nil {
             // Bundle identifier unknown until installed: match by
             // app name against the repository name instead.
@@ -1358,10 +1397,24 @@ struct LCSourcesView: View {
         )
     }
 
-    private func openInstalled(_ model: LCAppModel) {
-        model.launchFromHomeScreen { message in
-            errorMessage = message
+    /// Number of apps with a newer version among the loaded sources,
+    /// skipping sources hidden from "all". Used for the tab badge on
+    /// cold start, when the sources tab has not mounted its cache.
+    static func updatableAppCount(
+        sources: [AltStoreSourcesViewModel.SourceItem],
+        hiddenFromAllURLs: Set<URL>,
+        sharedModel: SharedModel
+    ) -> Int {
+        var count = 0
+        for item in sources where !hiddenFromAllURLs.contains(item.url) {
+            guard let source = item.source else { continue }
+            for app in source.apps {
+                if case .update = installState(for: app, sharedModel: sharedModel) {
+                    count += 1
+                }
+            }
         }
+        return count
     }
 
     @MainActor
@@ -1568,7 +1621,6 @@ private struct AltStoreSourceSectionView: View {
     let onRefresh: () -> Void
     let onInstall: (AltStoreSourceApp) -> Void
     let installState: (AltStoreSourceApp) -> LCSourceInstallState
-    let onOpen: (LCAppModel) -> Void
     let onSelect: (AltStoreSourceApp, AltStoreSource) -> Void
     let onRemove: () -> Void
     let onToggleHiddenFromAll: () -> Void
@@ -1609,7 +1661,6 @@ private struct AltStoreSourceSectionView: View {
                         source: source,
                         installState: installState(app),
                         installAction: onInstall,
-                        openAction: onOpen,
                         onSelect: { onSelect(app, source) }
                     )
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -1635,12 +1686,6 @@ private struct AltStoreSourceSectionView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
-            } else if item.isLoading {
-                ProgressView("lc.sources.loading".loc)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
             }
         }
     }
@@ -1754,7 +1799,6 @@ private struct LCSourceAppBanner: View {
     let source: AltStoreSource
     let installState: LCSourceInstallState
     let installAction: (AltStoreSourceApp) -> Void
-    let openAction: (LCAppModel) -> Void
     let onSelect: () -> Void
 
     private var actionTitle: String {
@@ -1764,7 +1808,7 @@ private struct LCSourceAppBanner: View {
         case .update:
             return "lc.common.update".loc
         case .open:
-            return "lc.common.open".loc
+            return "lc.sources.reinstall".loc
         }
     }
     
@@ -1773,14 +1817,12 @@ private struct LCSourceAppBanner: View {
         source: AltStoreSource,
         installState: LCSourceInstallState,
         installAction: @escaping (AltStoreSourceApp) -> Void,
-        openAction: @escaping (LCAppModel) -> Void,
         onSelect: @escaping () -> Void
     ) {
         self.app = app
         self.source = source
         self.installState = installState
         self.installAction = installAction
-        self.openAction = openAction
         self.onSelect = onSelect
         // Seed from the icon-color cache so switching display
         // mode recreates the card already on its color.
@@ -1889,11 +1931,7 @@ private struct LCSourceAppBanner: View {
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
             Button {
-                if case .open(let model) = installState {
-                    openAction(model)
-                } else {
-                    installAction(app)
-                }
+                installAction(app)
             } label: {
                 Text(actionTitle)
                     .bold()
@@ -1989,8 +2027,11 @@ struct SourceIconView: View {
                 image = nil
                 return
             }
-            if let cached = LCSourceIconCache.shared.cachedImage(for: url) {
-                image = cached
+            // Switch to this URL's cached icon (or clear it) before
+            // awaiting the new one, so a reused view never keeps
+            // showing the previous app's icon while loading.
+            image = LCSourceIconCache.shared.cachedImage(for: url)
+            if image != nil {
                 return
             }
             image = await LCSourceIconCache.shared.image(for: url)

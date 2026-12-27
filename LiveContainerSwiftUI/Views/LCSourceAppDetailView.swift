@@ -17,7 +17,6 @@ struct LCSourceAppDetailView: View {
     /// home-screen placeholder can show them while downloading.
     let installState: LCSourceInstallState
     let onInstall: (PendingInstall) -> Void
-    let onOpen: (LCAppModel) -> Void
 
     private func install(version: AltStoreSourceAppVersion) {
         onInstall(PendingInstall(
@@ -249,7 +248,7 @@ struct LCSourceAppDetailView: View {
         case .update:
             return "lc.common.update".loc
         case .open:
-            return "lc.common.open".loc
+            return "lc.sources.reinstall".loc
         }
     }
 
@@ -257,11 +256,7 @@ struct LCSourceAppDetailView: View {
     private var installButton: some View {
         if let latestVersion {
             Button {
-                if case .open(let model) = installState {
-                    onOpen(model)
-                } else {
-                    install(version: latestVersion)
-                }
+                install(version: latestVersion)
             } label: {
                 Text(actionTitle)
                     .font(.headline).bold()

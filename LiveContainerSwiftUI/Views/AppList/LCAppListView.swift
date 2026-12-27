@@ -384,21 +384,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .frame(width: gridIconSize, height: gridIconSize)
             }
         }
-        if isUpdateTarget, sharedModel.pendingInstall?.phase == .downloading {
-            cell
-                .contentShape(Rectangle())
-                .contextMenu {
-                    Button(role: .destructive) {
-                        downloadHelper.cancel()
-                    } label: {
-                        Label("lc.common.cancel".loc, systemImage: "xmark.circle")
+        if isUpdateTarget, let pending = sharedModel.pendingInstall {
+            if pending.phase == .downloading {
+                cell
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            downloadHelper.cancel()
+                        } label: {
+                            Label("lc.common.cancel".loc, systemImage: "xmark.circle")
+                        }
                     }
-                }
-                .id("pending-install")
-        } else if isUpdateTarget {
-            cell
-                .contentShape(Rectangle())
-                .id("pending-install")
+                    .id(pending.id)
+            } else {
+                cell
+                    .contentShape(Rectangle())
+                    .id(pending.id)
+            }
         } else {
             cell
         }
@@ -511,7 +513,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 downloadHelper.cancel()
             }
         )
-        .id("pending-install")
+        // Per-install identity so the next install gets a fresh cell
+        // (icon state included) instead of reusing the previous one.
+        .id(pending.id)
     }
 
     /// Clear the placeholder only if it is still the install that
@@ -1026,10 +1030,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // bring the placeholder into view once the tab
                 // switch has settled.
                 consumePendingInstall()
-                if sharedModel.pendingInstall != nil {
+                if let pendingId = sharedModel.pendingInstall?.id {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                         withAnimation {
-                            scrollProxy.scrollTo("pending-install", anchor: .center)
+                            scrollProxy.scrollTo(pendingId, anchor: .center)
                         }
                     }
                 }
@@ -1040,12 +1044,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // not whatever the previous download ended at.
                     downloadHelper.downloadProgress = -1
                 }
+                // New install, or the last one cleared: drop the old
+                // observer and percentage so nothing stale carries
+                // over to the next install.
+                installObserver?.invalidate()
+                installObserver = nil
+                installProgressPercentage = 0.0
                 consumePendingInstall()
-                if pendingId != nil {
+                if let pendingId {
                     // Let the placeholder land in the grid first.
                     DispatchQueue.main.async {
                         withAnimation {
-                            scrollProxy.scrollTo("pending-install", anchor: .center)
+                            scrollProxy.scrollTo(pendingId, anchor: .center)
                         }
                     }
                 }
@@ -1492,11 +1502,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         setPendingPhase(.installing, id: pendingId)
 
         let installProgress = Progress.discreteProgress(totalUnitCount: 100)
+        self.installObserver?.invalidate()
+        self.installObserver = nil
         self.installProgressPercentage = 0.0
         self.installObserver = installProgress.observe(\.fractionCompleted) { p, v in
             DispatchQueue.main.async {
+                // Ignore callbacks from an install that is no longer
+                // the pending one, so a late update cannot overwrite
+                // the next install's progress.
+                guard sharedModel.pendingInstall?.id == pendingId else { return }
                 self.installProgressPercentage = Float(p.fractionCompleted)
             }
+        }
+        defer {
+            self.installObserver?.invalidate()
+            self.installObserver = nil
+            self.installProgressPercentage = 0.0
         }
         let decompressProgress = Progress.discreteProgress(totalUnitCount: 100)
         installProgress.addChild(decompressProgress, withPendingUnitCount: 80)
@@ -1509,6 +1530,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         guard await decompress(url.path, fm.temporaryDirectory.path, decompressProgress) == 0 else {
             throw "lc.appList.urlFileIsNotIpaError".loc
         }
+        // extract() adds the archive sizes onto the initial total, so
+        // its fraction stops just short of 1.0 (the ring read 99%)
+        // even when every entry was written. Close the stage here.
+        decompressProgress.completedUnitCount = decompressProgress.totalUnitCount
 
         // A package without a Payload directory (or an extraction
         // that produced nothing) is "bundle not found", not the raw
@@ -1632,6 +1657,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // patch and sign it
         var signError : String? = nil
         var signSuccess = false
+        var signProgress : Progress? = nil
         await withUnsafeContinuation({ c in
             if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
                 finalNewApp.dontSign = true
@@ -1640,10 +1666,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 signError = error
                 signSuccess = success
                 c.resume()
-            }, progressHandler: { signProgress in
-                installProgress.addChild(signProgress!, withPendingUnitCount: 20)
+            }, progressHandler: { progress in
+                guard let progress else { return }
+                signProgress = progress
+                installProgress.addChild(progress, withPendingUnitCount: 20)
             }, forceSign: false)
         })
+        if let signProgress {
+            // Close the signing stage explicitly: the progress
+            // callback is throttled/possibly skipped on some paths,
+            // which used to leave the ring stuck right below 100%.
+            if signProgress.completedUnitCount < signProgress.totalUnitCount {
+                signProgress.completedUnitCount = signProgress.totalUnitCount
+            }
+        } else {
+            // Signing was skipped (no certificate, don't sign, or the
+            // app was already signed): no sign progress was handed
+            // over, so account for the remaining stage ourselves.
+            let skippedSignProgress = Progress.discreteProgress(totalUnitCount: 1)
+            skippedSignProgress.completedUnitCount = 1
+            installProgress.addChild(skippedSignProgress, withPendingUnitCount: 20)
+        }
         
         // we leave it unsigned even if signing failed
         if let signError {

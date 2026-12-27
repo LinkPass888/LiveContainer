@@ -22,7 +22,9 @@ public final class DownloadHelper : ObservableObject {
         await MainActor.run {
             cancelled = false
             
-            downloadProgress = 0.0
+            // Indeterminate (-1) until the first progress callback
+            // arrives, never the previous download's leftover value.
+            downloadProgress = -1
             downloadedSize = 0
             totalSize = 0
             
@@ -42,6 +44,10 @@ public final class DownloadHelper : ObservableObject {
             }, completeCallback: {tempFileURL, error in
                 Task{ await MainActor.run {
                     self.isDownloading = false
+                    // Clear the fraction on success, failure and
+                    // cancel so a later install never sees a stale
+                    // percentage.
+                    self.downloadProgress = -1
                 }}
                 if let error {
                     print(error)
@@ -81,6 +87,7 @@ public final class DownloadHelper : ObservableObject {
         // resume first and set the flag after, racing the caller).
         cancelled = true
         isDownloading = false
+        downloadProgress = -1
         downloadTask?.cancel()
         if let continuation {
             self.continuation = nil

@@ -18,6 +18,7 @@ struct LCTabView: View {
     @State var shouldToggleMainWindowOpen = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
+    @StateObject private var sourcesViewModel = AltStoreSourcesViewModel()
     @AppStorage(LCTabBarSettings.minimizeOnScrollStorageKey) private var tabBarMinimizeOnScroll = false
 
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
@@ -25,7 +26,7 @@ struct LCTabView: View {
     var body: some View {
         TabView(selection: $sharedModel.selectedTab) {
             if DataManager.shared.model.multiLCStatus != 2 {
-                LCSourcesView()
+                LCSourcesView(viewModel: sourcesViewModel)
                     .tabItem {
                         Label("lc.tabView.sources".loc, systemImage: "books.vertical")
                     }
@@ -104,6 +105,31 @@ struct LCTabView: View {
             checkAndSaveBundleId()
             checkGetTaskAllow()
             checkPrivateContainerBookmark()
+            if DataManager.shared.model.multiLCStatus != 2 {
+                // Load cached sources and start the background
+                // auto-refresh on cold start instead of waiting for
+                // the Sources tab to be opened. Yield first so the
+                // launch tab renders before cached JSON is read.
+                Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    sourcesViewModel.loadSourcesIfNeeded()
+                }
+            }
+        }
+        .onChange(of: sourcesViewModel.sources) { _ in
+            refreshUpdatableSourceCount()
+        }
+        .onChange(of: sourcesViewModel.hiddenFromAllURLs) { _ in
+            refreshUpdatableSourceCount()
+        }
+        .onChange(of: sharedModel.apps.count) { _ in
+            refreshUpdatableSourceCount()
+        }
+        .onChange(of: sharedModel.hiddenApps.count) { _ in
+            refreshUpdatableSourceCount()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
+            refreshUpdatableSourceCount()
         }
         .onReceive(pub) { out in
             if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
@@ -115,6 +141,17 @@ struct LCTabView: View {
         .onOpenURL { url in
             dispatchURL(url: url)
         }
+    }
+    
+    /// Keep the tab badge current even when the Sources tab has
+    /// never mounted (cold start auto-load, app installs elsewhere).
+    private func refreshUpdatableSourceCount() {
+        guard DataManager.shared.model.multiLCStatus != 2 else { return }
+        sharedModel.updatableSourceAppCount = LCSourcesView.updatableAppCount(
+            sources: sourcesViewModel.sources,
+            hiddenFromAllURLs: sourcesViewModel.hiddenFromAllURLs,
+            sharedModel: sharedModel
+        )
     }
     
     func dispatchURL(url: URL) {
