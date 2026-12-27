@@ -19,6 +19,7 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 80
     @AppStorage("LCHideCollapsedDock", store: LCUtils.appGroupUserDefault) var hideCollapsedDock: Bool = false
     @AppStorage("LCEnableMultitaskEdgeGestures", store: LCUtils.appGroupUserDefault) var enableEdgeGestures: Bool = true
+    @AppStorage("LCShowMultitaskRestoreButton", store: LCUtils.appGroupUserDefault) var showRestoreButton: Bool = true
     @AppStorage("LCRedirectURLToHost", store: LCUtils.appGroupUserDefault) var redirectURLToHost = false
     
     var body: some View {
@@ -64,6 +65,9 @@ struct LCMultitaskSettingView: View {
                     }
                     Toggle(isOn: $enableEdgeGestures) {
                         Text("lc.settings.enableMultitaskEdgeGestures".loc)
+                    }
+                    Toggle(isOn: $showRestoreButton) {
+                        Text("lc.settings.showMultitaskRestoreButton".loc)
                     }
 
                 }

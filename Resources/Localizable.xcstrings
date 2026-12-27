@@ -34552,6 +34552,23 @@
           }
         }
       }
+    },
+    "lc.settings.showMultitaskRestoreButton" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Multitask Restore Button"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示悬浮还原按钮"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

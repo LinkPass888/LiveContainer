@@ -50,6 +50,8 @@ struct MultitaskRestoreButtonView: View {
 @available(iOS 16.0, *)
 final class MultitaskRestoreButtonController: NSObject, UIGestureRecognizerDelegate {
 
+    static let enabledDefaultsKey = "LCShowMultitaskRestoreButton"
+
     private weak var dockManager: MultitaskDockManager?
     private weak var window: UIWindow?
     private let hostingController = UIHostingController(rootView: MultitaskRestoreButtonView())
@@ -114,7 +116,18 @@ final class MultitaskRestoreButtonController: NSObject, UIGestureRecognizerDeleg
 
     // MARK: - Visibility
 
+    private var isEnabled: Bool {
+        let defaults = LCUtils.appGroupUserDefault
+        return defaults.object(forKey: Self.enabledDefaultsKey) == nil
+            ? true
+            : defaults.bool(forKey: Self.enabledDefaultsKey)
+    }
+
     func refreshVisibility() {
+        guard isEnabled else {
+            hide()
+            return
+        }
         let shouldShow: Bool
         if let dockManager = dockManager,
            dockManager.isCollapsed,
@@ -168,9 +181,17 @@ final class MultitaskRestoreButtonController: NSObject, UIGestureRecognizerDeleg
     // MARK: - Preferences / layout
 
     func preferencesDidChange() {
-        guard isButtonVisible, !isInteracting else { return }
-        updateFrame(animated: false)
-        applyAlpha(animated: false)
+        if !isEnabled {
+            hide()
+            return
+        }
+        guard !isInteracting else { return }
+        if isButtonVisible {
+            updateFrame(animated: false)
+            applyAlpha(animated: false)
+        } else {
+            refreshVisibility()
+        }
     }
 
     func windowGeometryDidChange() {
