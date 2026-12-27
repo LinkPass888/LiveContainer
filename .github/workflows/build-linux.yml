@@ -291,6 +291,24 @@ jobs:
           python3 -m py_compile build/linux-tools/dylibify.py
           echo "Packaging tools ready"
 
+      - name: Guard duplicate os_unfair_recursive_lock declarations for Xcode 27.3 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'INNER'
+          p = "LiveContainer/utils.h"
+          s = open(p, encoding="utf-8").read()
+          old_unlock = "void os_unfair_recursive_lock_unlock(void* lock);"
+          old_trylock = "bool os_unfair_recursive_lock_trylock(void* lock);"
+          if old_unlock in s and old_trylock in s:
+              s = s.replace(old_unlock, "// guarded for Xcode 27.3 SDK\n#if !__has_include(<os/recursive_lock.h>)\n" + old_unlock)
+              s = s.replace(old_trylock, old_trylock + "\n#endif")
+              open(p, "w", encoding="utf-8").write(s)
+              print("Guarded os_unfair_recursive_lock_unlock / trylock in", p)
+          else:
+              print("Lines not found in", p, "; skipping")
+          INNER
+
       - name: Build with Xcode on Linux ARM64
         uses: owngoal-dev/xcodebuild-linux-action-arm64@main
         with:
