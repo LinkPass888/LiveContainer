@@ -33,18 +33,37 @@ final class LCAppLayoutManager: ObservableObject {
         layoutOrder = LCUtils.appGroupUserDefault.array(forKey: Self.orderKey) as? [String] ?? []
 
         let model = DataManager.shared.model
+        // @Published sends the new value from willSet, before the stored
+        // property actually changes. Reading model.apps inside this sink
+        // would see the pre-mutation array: on update/reinstall
+        // (removeAll + append are two publishes) the last refresh saw the
+        // app removed but not yet re-added, dropped it from `apps`, and
+        // nothing refreshed it again — the icon vanished from the app page
+        // until a relaunch. Use the emitted value directly instead.
         model.$apps
-            .sink { [weak self] _ in self?.refresh() }
+            .sink { [weak self] newApps in self?.apply(apps: newApps) }
             .store(in: &cancellables)
         model.$hiddenApps
-            .sink { [weak self] _ in self?.refresh() }
+            .sink { [weak self] newHiddenApps in self?.apply(hiddenApps: newHiddenApps) }
             .store(in: &cancellables)
     }
 
     func refresh() {
         let model = DataManager.shared.model
-        apps = arrange(model.apps)
-        hiddenApps = arrange(model.hiddenApps)
+        apply(apps: model.apps)
+        apply(hiddenApps: model.hiddenApps)
+    }
+
+    private func apply(apps newApps: [LCAppModel]) {
+        let arranged = arrange(newApps)
+        guard arranged != self.apps else { return }
+        self.apps = arranged
+    }
+
+    private func apply(hiddenApps newHiddenApps: [LCAppModel]) {
+        let arranged = arrange(newHiddenApps)
+        guard arranged != self.hiddenApps else { return }
+        self.hiddenApps = arranged
     }
 
     func identifier(for app: LCAppModel) -> String? {
