@@ -111,10 +111,14 @@ struct LCTabView: View {
         .onChange(of: sourcesViewModel.hiddenFromAllURLs) { _ in
             refreshUpdatableSourceCount()
         }
-        .onChange(of: sharedModel.apps.count) { _ in
+        // Watch the arrays themselves, not their counts: updating or
+        // reinstalling an app replaces the model in place (removeAll +
+        // append), so the count never changes and a count-based trigger
+        // left the Sources badge stale until the sources were refreshed.
+        .onChange(of: sharedModel.apps) { _ in
             refreshUpdatableSourceCount()
         }
-        .onChange(of: sharedModel.hiddenApps.count) { _ in
+        .onChange(of: sharedModel.hiddenApps) { _ in
             refreshUpdatableSourceCount()
         }
         .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in

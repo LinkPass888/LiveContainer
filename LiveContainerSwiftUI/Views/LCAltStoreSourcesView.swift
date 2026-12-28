@@ -844,7 +844,12 @@ struct LCSourcesView: View {
             .onChange(of: ignoredUpdatesRevision) { _ in
                 sharedModel.updatableSourceAppCount = totalUpdatableCount
             }
-            .onChange(of: sharedModel.apps.count) { _ in
+            // Updating/reinstalling an app swaps the model without changing
+            // the array count, so watch the arrays, not their counts.
+            .onChange(of: sharedModel.apps) { _ in
+                sharedModel.updatableSourceAppCount = totalUpdatableCount
+            }
+            .onChange(of: sharedModel.hiddenApps) { _ in
                 sharedModel.updatableSourceAppCount = totalUpdatableCount
             }
             .onReceive(NotificationCenter.default.publisher(for: LCIgnoredUpdateStore.didChangeNotification)) { _ in
