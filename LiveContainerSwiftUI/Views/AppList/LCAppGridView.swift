@@ -6,14 +6,16 @@
 //  LiveContainer's LCAppGridView: a compositional-layout collection
 //  view with native drag-and-drop reordering and UIKit context menus.
 //  The fork's customizations are kept: clear background over the
-//  custom wallpaper, icon-only context-menu preview (clear background,
-//  visiblePath matching the icon's continuous rounded corners, 1.25x
-//  zoom preview so no system platter appears), dark icons, column
-//  setting and icon sizes, bottom-right status badges (shared, JIT,
-//  32-bit, locked; kept on the content view so context-menu and drag
-//  previews stay icon-only), pending-install progress placeholder,
-//  hidden-app skeleton section, full app action menu and the
-//  LCCustomSortOrder layout persistence (empty slots ignored).
+//  custom wallpaper, transparent icon-and-badge context-menu preview
+//  (clear background, visiblePath union of the icon's continuous
+//  rounded corners and the status badge circles, 1.25x zoom preview
+//  so no system platter appears), dark icons, column setting and icon
+//  sizes, bottom-right status badges (shared, JIT, 32-bit, locked;
+//  grouped with the icon in a transparent previewContainer so
+//  context-menu and drag previews include them), pending-install
+//  progress placeholder, hidden-app skeleton section, full app action
+//  menu and the LCCustomSortOrder layout persistence (empty slots
+//  ignored).
 //
 
 import Combine
@@ -444,39 +446,60 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
             guard state.pendingPhase == .downloading else { return nil }
             let icon = (collectionView.cellForItem(at: indexPath) as? LCAppPendingCell)?.iconView.image
                 ?? UIImage(named: "DefaultIcon")
-            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, iconSide: currentIconSide()) { [weak self] in
+            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: nil, iconSide: currentIconSide()) { [weak self] in
                 self?.cancelDownloadMenu() ?? UIMenu()
             }
         case .app(let model):
+            let cell = collectionView.cellForItem(at: indexPath) as? LCAppIconCell
             if model === state.overlayTarget {
                 guard state.pendingPhase == .downloading else { return nil }
-                let icon = (collectionView.cellForItem(at: indexPath) as? LCAppIconCell)?.iconView.image
-                return makeContextMenuConfiguration(identifier: indexPath, icon: icon, iconSide: currentIconSide()) { [weak self] in
+                let icon = cell?.iconView.image
+                return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: cell, iconSide: currentIconSide()) { [weak self] in
                     self?.cancelDownloadMenu() ?? UIMenu()
                 }
             }
             let icon = model.appInfo.iconIsDarkIcon(state.darkIcon)
-            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, iconSide: currentIconSide()) { [weak self] in
+            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: cell, iconSide: currentIconSide()) { [weak self] in
                 self?.callbacks.menu(model) ?? UIMenu()
             }
         }
     }
 
-    private func makeContextMenuConfiguration(identifier: IndexPath, icon: UIImage?, iconSide: CGFloat,
+    private func makeContextMenuConfiguration(identifier: IndexPath, icon: UIImage?,
+                                              previewCell: LCAppIconCell?, iconSide: CGFloat,
                                               menu: @escaping () -> UIMenu) -> UIContextMenuConfiguration {
         let previewSize = iconSide * 1.25
+        let previewSnapshot = previewCell?.makePreviewSnapshot(zoom: 1.25)
         return UIContextMenuConfiguration(
             identifier: identifier as NSIndexPath,
             previewProvider: {
-                let imageView = UIImageView(image: icon)
-                imageView.contentMode = .scaleAspectFit
-                imageView.backgroundColor = .clear
-                imageView.layer.cornerRadius = previewSize * IconImageView.cornerRadiusRatio
-                imageView.layer.cornerCurve = .continuous
-                imageView.clipsToBounds = true
+                let imageView: UIImageView
+                let contentSize: CGSize
+                if let previewSnapshot {
+                    // The snapshot already contains the rounded icon,
+                    // status badges and any progress overlay on a
+                    // transparent background, so no extra corner clip
+                    // is applied here (it would cut off the protruding
+                    // badges).
+                    imageView = UIImageView(image: previewSnapshot)
+                    imageView.contentMode = .scaleAspectFit
+                    imageView.backgroundColor = .clear
+                    imageView.isOpaque = false
+                    imageView.clipsToBounds = false
+                    contentSize = CGSize(width: previewSnapshot.size.width * 1.25,
+                                         height: previewSnapshot.size.height * 1.25)
+                } else {
+                    imageView = UIImageView(image: icon)
+                    imageView.contentMode = .scaleAspectFit
+                    imageView.backgroundColor = .clear
+                    imageView.layer.cornerRadius = previewSize * IconImageView.cornerRadiusRatio
+                    imageView.layer.cornerCurve = .continuous
+                    imageView.clipsToBounds = true
+                    contentSize = CGSize(width: previewSize, height: previewSize)
+                }
                 let controller = UIViewController()
                 controller.view = imageView
-                controller.preferredContentSize = CGSize(width: previewSize, height: previewSize)
+                controller.preferredContentSize = contentSize
                 return controller
             },
             actionProvider: { _ in menu() }
@@ -502,27 +525,33 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
         targetedPreview(for: configuration, in: collectionView)
     }
 
-    /// Highlights only the icon itself (not the name label): clear
-    /// preview background and visiblePath matching the icon's rounded
-    /// rect, so no system platter/halo is drawn around the lifted icon.
+    /// Highlights the icon together with its status badges (not the
+    /// name label): clear preview background and a visiblePath that is
+    /// the union of the icon's rounded rect and every visible badge
+    /// circle, so no system platter appears and protruding badges are
+    /// not clipped. Leaving shadowPath nil makes the system derive the
+    /// shadow from the same path instead of the rectangular bounds.
     private func targetedPreview(for configuration: UIContextMenuConfiguration, in collectionView: UICollectionView) -> UITargetedPreview? {
         guard let indexPath = configuration.identifier as? IndexPath else { return nil }
-        let iconView: UIView?
         if let cell = collectionView.cellForItem(at: indexPath) as? LCAppIconCell {
-            iconView = cell.iconView
-        } else if let cell = collectionView.cellForItem(at: indexPath) as? LCAppPendingCell {
-            iconView = cell.iconView
-        } else {
-            iconView = nil
+            let parameters = UIPreviewParameters()
+            parameters.backgroundColor = .clear
+            parameters.visiblePath = cell.previewVisiblePath
+            parameters.shadowPath = nil
+            return UITargetedPreview(view: cell.previewContainer, parameters: parameters)
         }
-        guard let iconView else { return nil }
-        let parameters = UIPreviewParameters()
-        parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(
-            roundedRect: iconView.bounds,
-            cornerRadius: iconView.bounds.width * IconImageView.cornerRadiusRatio
-        )
-        return UITargetedPreview(view: iconView, parameters: parameters)
+        if let cell = collectionView.cellForItem(at: indexPath) as? LCAppPendingCell {
+            let iconView = cell.iconView
+            let parameters = UIPreviewParameters()
+            parameters.backgroundColor = .clear
+            parameters.visiblePath = UIBezierPath(
+                roundedRect: iconView.bounds,
+                cornerRadius: iconView.bounds.width * IconImageView.cornerRadiusRatio
+            )
+            parameters.shadowPath = nil
+            return UITargetedPreview(view: iconView, parameters: parameters)
+        }
+        return nil
     }
 
     // MARK: Drag & drop
@@ -553,8 +582,9 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
     func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
         let parameters = UIDragPreviewParameters()
         parameters.backgroundColor = .clear
+        parameters.shadowPath = nil
         if let cell = collectionView.cellForItem(at: indexPath) as? LCAppIconCell {
-            parameters.visiblePath = cell.iconPreviewPath
+            parameters.visiblePath = cell.previewPathInCellCoordinates
         } else if let cell = collectionView.cellForItem(at: indexPath) as? LCAppPendingCell {
             parameters.visiblePath = cell.iconPreviewPath
         }
@@ -671,6 +701,7 @@ final class LCAppIconCell: UICollectionViewCell {
     private let nameLabel = UILabel()
     let overlayView = LCAppProgressOverlayView()
     private let badges = UIStackView()
+    let previewContainer = UIView()
 
     private var badgeObservation: AnyCancellable?
     private var signingObservation: AnyCancellable?
@@ -695,21 +726,29 @@ final class LCAppIconCell: UICollectionViewCell {
         shadowView.layer.shadowOffset = CGSize(width: 0, height: 2)
         contentView.addSubview(shadowView)
 
+        // Transparent container grouping the icon, its status badges and
+        // the progress overlay so context-menu and drag previews lift
+        // them together as one unit. Its frame is the union of the icon
+        // and badge frames; previews clip with previewVisiblePath rather
+        // than the rectangular bounds.
+        previewContainer.backgroundColor = .clear
+        previewContainer.isOpaque = false
+        previewContainer.clipsToBounds = false
+        previewContainer.isUserInteractionEnabled = false
+        contentView.addSubview(previewContainer)
+
         iconView.contentMode = .scaleAspectFit
         iconView.clipsToBounds = true
         iconView.layer.cornerCurve = .continuous
         iconView.backgroundColor = .clear
         iconView.isUserInteractionEnabled = false
-        contentView.addSubview(iconView)
+        previewContainer.addSubview(iconView)
 
-        // Badges sit on the content view (not inside iconView) so the
-        // context-menu and drag previews, which target iconView only,
-        // stay clean icon-only images.
         badges.axis = .horizontal
         badges.distribution = .fillEqually
         badges.alignment = .fill
         badges.isUserInteractionEnabled = false
-        contentView.addSubview(badges)
+        previewContainer.addSubview(badges)
 
         nameLabel.textAlignment = .center
         nameLabel.font = .systemFont(ofSize: 12)
@@ -721,7 +760,7 @@ final class LCAppIconCell: UICollectionViewCell {
 
         overlayView.isUserInteractionEnabled = false
         overlayView.isHidden = true
-        contentView.addSubview(overlayView)
+        previewContainer.addSubview(overlayView)
     }
 
     required init?(coder: NSCoder) {
@@ -791,22 +830,31 @@ final class LCAppIconCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let side = min(iconSide, max(1, bounds.width))
-        iconView.frame = CGRect(x: floor((bounds.width - side) / 2), y: 0, width: side, height: side)
-        iconView.layer.cornerRadius = side * IconImageView.cornerRadiusRatio
-        shadowView.frame = iconView.frame
-        shadowView.layer.shadowPath = UIBezierPath(
-            roundedRect: shadowView.bounds,
-            cornerRadius: iconView.layer.cornerRadius
-        ).cgPath
-        overlayView.frame = iconView.frame
+        let cornerRadius = side * IconImageView.cornerRadiusRatio
+        let iconFrame = CGRect(x: floor((bounds.width - side) / 2), y: 0, width: side, height: side)
         let badgeCount = CGFloat(badges.arrangedSubviews.count)
+        var badgeSize: CGFloat = 0
+        var badgesFrame = CGRect.zero
         if badgeCount > 0 {
-            let badgeSize = min(21, max(15, round(side * 0.33)))
+            badgeSize = min(21, max(15, round(side * 0.33)))
             badges.spacing = badgeCount > 2 ? -round(badgeSize * 0.31) : 1
             let badgeWidth = badgeSize * badgeCount + badges.spacing * max(0, badgeCount - 1)
-            badges.frame = CGRect(x: iconView.frame.maxX + 4 - badgeWidth,
-                                  y: iconView.frame.maxY + 3 - badgeSize,
-                                  width: badgeWidth, height: badgeSize)
+            badgesFrame = CGRect(x: iconFrame.maxX + 4 - badgeWidth,
+                                 y: iconFrame.maxY + 3 - badgeSize,
+                                 width: badgeWidth, height: badgeSize)
+        }
+        let previewFrame = badgeCount > 0 ? iconFrame.union(badgesFrame) : iconFrame
+        previewContainer.frame = previewFrame
+        iconView.frame = iconFrame.offsetBy(dx: -previewFrame.minX, dy: -previewFrame.minY)
+        iconView.layer.cornerRadius = cornerRadius
+        overlayView.frame = iconView.frame
+        shadowView.frame = iconFrame
+        shadowView.layer.shadowPath = UIBezierPath(
+            roundedRect: shadowView.bounds,
+            cornerRadius: cornerRadius
+        ).cgPath
+        if badgeCount > 0 {
+            badges.frame = badgesFrame.offsetBy(dx: -previewFrame.minX, dy: -previewFrame.minY)
             let borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
             for badge in badges.arrangedSubviews {
                 badge.layer.cornerRadius = badgeSize / 2
@@ -891,8 +939,52 @@ final class LCAppIconCell: UICollectionViewCell {
         overlayView.setProgress(progress)
     }
 
-    var iconPreviewPath: UIBezierPath {
-        UIBezierPath(roundedRect: iconView.frame, cornerRadius: iconView.layer.cornerRadius)
+    /// Rounded icon plus each visible badge circle, in previewContainer
+    /// coordinates. Used for context-menu highlight/dismissal previews.
+    var previewVisiblePath: UIBezierPath {
+        let path = UIBezierPath(roundedRect: iconView.frame, cornerRadius: iconView.layer.cornerRadius)
+        path.usesEvenOddFillRule = false
+        appendBadgeCircles(to: path, in: previewContainer)
+        return path
+    }
+
+    /// The same silhouette in the cell's content coordinate space, used
+    /// for the drag preview parameters.
+    var previewPathInCellCoordinates: UIBezierPath {
+        let origin = previewContainer.frame.origin
+        let iconFrame = iconView.frame.offsetBy(dx: origin.x, dy: origin.y)
+        let path = UIBezierPath(roundedRect: iconFrame, cornerRadius: iconView.layer.cornerRadius)
+        path.usesEvenOddFillRule = false
+        appendBadgeCircles(to: path, in: contentView)
+        return path
+    }
+
+    private func appendBadgeCircles(to path: UIBezierPath, in coordinateSpace: UIView) {
+        guard !badges.isHidden else { return }
+        for badge in badges.arrangedSubviews where !badge.isHidden {
+            let rect = coordinateSpace.convert(badge.bounds, from: badge)
+            guard rect.width > 0, rect.height > 0 else { continue }
+            path.append(UIBezierPath(ovalIn: rect))
+        }
+    }
+
+    /// Flattened snapshot of the icon, badges and progress overlay on a
+    /// transparent background, rendered at `zoom` times the display
+    /// scale so the enlarged context-menu preview stays sharp.
+    func makePreviewSnapshot(zoom: CGFloat = 1.25) -> UIImage? {
+        guard previewContainer.window != nil,
+              previewContainer.bounds.width > 0,
+              previewContainer.bounds.height > 0 else { return nil }
+        let displayScale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        format.scale = max(1, displayScale > 0 ? displayScale : 3) * zoom
+        let renderer = UIGraphicsImageRenderer(bounds: previewContainer.bounds, format: format)
+        var complete = false
+        let image = renderer.image { _ in
+            complete = previewContainer.drawHierarchy(in: previewContainer.bounds, afterScreenUpdates: false)
+        }
+        return complete ? image : nil
     }
 
     override var isHighlighted: Bool {
