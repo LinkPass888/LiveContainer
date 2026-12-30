@@ -4351,6 +4351,29 @@
         }
       }
     },
+    "lc.appList.locked" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locked"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已锁定"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已鎖定"
+          }
+        }
+      }
+    },
     "lc.appList.manageInPrimaryTip" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5000,6 +5023,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安裝在LiveContainer中的任何應用程式都無法開啟方案「%@」。"
+          }
+        }
+      }
+    },
+    "lc.appList.shared" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared App"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享 App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享 App"
           }
         }
       }

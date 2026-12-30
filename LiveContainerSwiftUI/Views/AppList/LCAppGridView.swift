@@ -9,11 +9,14 @@
 //  custom wallpaper, icon-only context-menu preview (clear background,
 //  visiblePath matching the icon's continuous rounded corners, 1.25x
 //  zoom preview so no system platter appears), dark icons, column
-//  setting and icon sizes, pending-install progress placeholder,
+//  setting and icon sizes, bottom-right status badges (shared, JIT,
+//  32-bit, locked; kept on the content view so context-menu and drag
+//  previews stay icon-only), pending-install progress placeholder,
 //  hidden-app skeleton section, full app action menu and the
 //  LCCustomSortOrder layout persistence (empty slots ignored).
 //
 
+import Combine
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -667,7 +670,13 @@ final class LCAppIconCell: UICollectionViewCell {
     private let shadowView = UIView()
     private let nameLabel = UILabel()
     let overlayView = LCAppProgressOverlayView()
+    private let badges = UIStackView()
 
+    private var badgeObservation: AnyCancellable?
+    private var signingObservation: AnyCancellable?
+    private var badgeStatus = ""
+    private var signingFraction: Double?
+    private var badgeGeneration = 0
     private var editingLayout = false
     private var lifted = false
     private var iconSide: CGFloat = 60
@@ -693,6 +702,15 @@ final class LCAppIconCell: UICollectionViewCell {
         iconView.isUserInteractionEnabled = false
         contentView.addSubview(iconView)
 
+        // Badges sit on the content view (not inside iconView) so the
+        // context-menu and drag previews, which target iconView only,
+        // stay clean icon-only images.
+        badges.axis = .horizontal
+        badges.distribution = .fillEqually
+        badges.alignment = .fill
+        badges.isUserInteractionEnabled = false
+        contentView.addSubview(badges)
+
         nameLabel.textAlignment = .center
         nameLabel.font = .systemFont(ofSize: 12)
         nameLabel.textColor = .label
@@ -712,9 +730,16 @@ final class LCAppIconCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        badgeGeneration += 1
+        badgeObservation = nil
+        signingObservation = nil
+        badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        badgeStatus = ""
+        signingFraction = nil
         iconView.image = nil
         nameLabel.text = nil
         accessibilityLabel = nil
+        accessibilityValue = nil
         lifted = false
         editingLayout = false
         contentView.layer.removeAnimation(forKey: Self.editAnimationKey)
@@ -726,6 +751,29 @@ final class LCAppIconCell: UICollectionViewCell {
         iconView.image = model.appInfo.iconIsDarkIcon(darkIcon) ?? UIImage(systemName: "app")
         nameLabel.text = model.displayName
         accessibilityLabel = model.displayName
+        applyBadges(shared: model.uiIsShared, jit: model.uiIsJITNeeded,
+                    bit32: model.uiIs32bit, locked: model.uiIsLocked)
+        applySigning(active: model.isSigningInProgress, progress: model.signProgress)
+        // The UIKit grid is not re-rendered by SwiftUI when an app model
+        // publishes a change, so the cell listens for the badge-relevant
+        // flags and signing progress itself. A generation token drops any
+        // delivery still queued from a previous model after reuse.
+        badgeGeneration += 1
+        let generation = badgeGeneration
+        badgeObservation = Publishers.CombineLatest4(
+            model.$uiIsShared, model.$uiIsJITNeeded, model.$uiIs32bit, model.$uiIsLocked
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] shared, jit, bit32, locked in
+            guard let self, self.badgeGeneration == generation else { return }
+            self.applyBadges(shared: shared, jit: jit, bit32: bit32, locked: locked)
+        }
+        signingObservation = model.$isSigningInProgress.combineLatest(model.$signProgress)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] active, progress in
+                guard let self, self.badgeGeneration == generation else { return }
+                self.applySigning(active: active, progress: progress)
+            }
         shadowView.layer.shadowOpacity = Float(onCustomBackground ? 0.25 : 0.12)
         if onCustomBackground {
             nameLabel.textColor = .white
@@ -751,9 +799,92 @@ final class LCAppIconCell: UICollectionViewCell {
             cornerRadius: iconView.layer.cornerRadius
         ).cgPath
         overlayView.frame = iconView.frame
+        let badgeCount = CGFloat(badges.arrangedSubviews.count)
+        if badgeCount > 0 {
+            let badgeSize = min(21, max(15, round(side * 0.33)))
+            badges.spacing = badgeCount > 2 ? -round(badgeSize * 0.31) : 1
+            let badgeWidth = badgeSize * badgeCount + badges.spacing * max(0, badgeCount - 1)
+            badges.frame = CGRect(x: iconView.frame.maxX + 4 - badgeWidth,
+                                  y: iconView.frame.maxY + 3 - badgeSize,
+                                  width: badgeWidth, height: badgeSize)
+            let borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
+            for badge in badges.arrangedSubviews {
+                badge.layer.cornerRadius = badgeSize / 2
+                badge.layer.borderColor = borderColor
+            }
+        } else {
+            badges.frame = .zero
+        }
         let nameWidth = max(0, bounds.width - 4)
         let fitted = nameLabel.sizeThatFits(CGSize(width: nameWidth, height: 30))
         nameLabel.frame = CGRect(x: 2, y: side + 6, width: nameWidth, height: min(30, ceil(fitted.height)))
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            setNeedsLayout()
+        }
+    }
+
+    private func applyBadges(shared: Bool, jit: Bool, bit32: Bool, locked: Bool) {
+        badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        badges.distribution = .fillEqually
+        var labels = [String]()
+        if shared {
+            addBadge("arrowshape.turn.up.left.fill", color: UIColor(named: "BadgeColor") ?? .systemOrange)
+            labels.append("lc.appList.shared".loc)
+        }
+        if jit {
+            addBadge("bolt.fill", color: UIColor(named: "JITBadgeColor") ?? .systemPurple)
+            labels.append("JIT")
+        }
+        if bit32 {
+            addBadge(nil, color: UIColor(named: "32BitBadgeColor") ?? .systemBlue)
+            labels.append("32-bit")
+        }
+        if locked {
+            addBadge("lock.fill", color: .systemIndigo)
+            labels.append("lc.appList.locked".loc)
+        }
+        badgeStatus = labels.joined(separator: ", ")
+        badges.isHidden = labels.isEmpty
+        updateAccessibilityValue()
+        setNeedsLayout()
+    }
+
+    private func addBadge(_ symbol: String?, color: UIColor) {
+        let badge = UILabel()
+        badge.backgroundColor = color
+        badge.textColor = .white
+        badge.textAlignment = .center
+        badge.font = .systemFont(ofSize: 9, weight: .bold)
+        badge.clipsToBounds = true
+        badge.layer.borderWidth = 1
+        badge.isUserInteractionEnabled = false
+        if let symbol {
+            let attachment = NSTextAttachment()
+            let config = UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+            attachment.image = UIImage(systemName: symbol, withConfiguration: config)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            badge.attributedText = NSAttributedString(attachment: attachment)
+        } else {
+            badge.text = "32"
+        }
+        badges.addArrangedSubview(badge)
+    }
+
+    private func applySigning(active: Bool, progress: Double) {
+        signingFraction = active ? min(1, max(0, progress)) : nil
+        updateAccessibilityValue()
+    }
+
+    private func updateAccessibilityValue() {
+        if let fraction = signingFraction {
+            accessibilityValue = fraction.formatted(.percent.precision(.fractionLength(0)))
+        } else {
+            accessibilityValue = badgeStatus
+        }
     }
 
     func setOverlayProgress(_ progress: LCAppGridProgress?) {
