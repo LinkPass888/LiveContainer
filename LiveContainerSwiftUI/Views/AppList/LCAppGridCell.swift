@@ -40,6 +40,9 @@ struct LCAppGridCell: View {
     let iconSize: CGFloat
     let onError: (String) -> Void
     let onUninstallRequest: (LCAppModel) -> Void
+    // Watches for a drag continuing out of the context menu; nil when
+    // this cell must not start that gesture (hidden apps, edit mode).
+    var menuDragTracker: LCAppMenuDragTracker? = nil
     // Edit (rearrange) mode state, driven by the app list. Edit mode is
     // entered by long-pressing blank space on the home screen, not from
     // this menu.
@@ -173,6 +176,8 @@ struct LCAppGridCell: View {
                 icon: icon,
                 iconSize: iconSize,
                 shadowOpacity: onCustomBackground ? 0.25 : 0.12,
+                model: model,
+                dragTracker: menuDragTracker,
                 onTap: { launch() },
                 menuProvider: { makeContextMenu() }
             )
@@ -389,6 +394,147 @@ struct LCAppSkeletonGridCell: View {
     }
 }
 
+/// Watches finger movement while an icon's context menu is open so a
+/// long press can turn into a direct drag-reorder without lifting the
+/// finger. The pan recognizer lives on the window rather than on the
+/// icon cell: entering edit mode swaps the cell's view out, which would
+/// tear down a recognizer hosted there and cancel the active touch.
+/// Kept on the window, the same touch keeps reporting movement through
+/// the whole drag.
+final class LCAppMenuDragTracker: NSObject, ObservableObject, UIGestureRecognizerDelegate {
+    private final class MenuSource {
+        let app: LCAppModel
+        weak var interaction: UIContextMenuInteraction?
+        /// The icon's frame in window coordinates when its menu opened.
+        /// A new touch elsewhere (for example tapping a menu item after
+        /// lifting the first finger) must not continue this drag.
+        let iconFrame: CGRect?
+
+        init(app: LCAppModel, interaction: UIContextMenuInteraction) {
+            self.app = app
+            self.interaction = interaction
+            if let view = interaction.view, let window = view.window {
+                iconFrame = view.convert(view.bounds, to: window)
+            } else {
+                iconFrame = nil
+            }
+        }
+    }
+
+    private var panRecognizer: UIPanGestureRecognizer?
+    private var source: MenuSource?
+    private var isDraggingFromMenu = false
+
+    /// Distance the finger must travel after the menu opens before the
+    /// menu gives way to a drag.
+    private let activationDistance: CGFloat = 12
+
+    var canBeginDrag: ((LCAppModel) -> Bool)?
+    /// All points are in window coordinates.
+    var onDragBegan: ((LCAppModel, CGPoint) -> Void)?
+    var onDragMoved: ((CGPoint) -> Void)?
+    var onDragEnded: ((CGPoint) -> Void)?
+    var onDragCancelled: (() -> Void)?
+
+    func attach(to window: UIWindow) {
+        if let panRecognizer, panRecognizer.view === window {
+            return
+        }
+        if let panRecognizer {
+            panRecognizer.view?.removeGestureRecognizer(panRecognizer)
+        }
+        let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        recognizer.minimumNumberOfTouches = 1
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delaysTouchesEnded = false
+        recognizer.delegate = self
+        window.addGestureRecognizer(recognizer)
+        panRecognizer = recognizer
+    }
+
+    func menuWillDisplay(for interaction: UIContextMenuInteraction, app: LCAppModel) {
+        guard !isDraggingFromMenu else { return }
+        if let source, source.interaction === interaction {
+            // Repeated willDisplay for the same menu: keep the frame
+            // captured when the original touch began on the icon.
+            return
+        }
+        source = MenuSource(app: app, interaction: interaction)
+    }
+
+    func menuWillEnd(for interaction: UIContextMenuInteraction) {
+        guard !isDraggingFromMenu,
+              let source,
+              source.interaction === interaction else {
+            return
+        }
+        self.source = nil
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        let location = recognizer.location(in: nil)
+        switch recognizer.state {
+        case .began, .changed:
+            if !isDraggingFromMenu {
+                guard let source else { return }
+                let translation = recognizer.translation(in: recognizer.view)
+                guard translation.x * translation.x + translation.y * translation.y
+                    >= activationDistance * activationDistance else {
+                    return
+                }
+                // The touch that started this pan must be the one on
+                // the menu's icon; otherwise it is a later touch (for
+                // example on a menu item) and the menu source is stale.
+                let touchDown = CGPoint(
+                    x: location.x - translation.x,
+                    y: location.y - translation.y
+                )
+                if let iconFrame = source.iconFrame,
+                   !iconFrame.insetBy(dx: -4, dy: -4).contains(touchDown) {
+                    self.source = nil
+                    return
+                }
+                guard canBeginDrag?(source.app) ?? false else {
+                    self.source = nil
+                    return
+                }
+                isDraggingFromMenu = true
+                source.interaction?.dismissMenu(animated: true)
+                onDragBegan?(source.app, location)
+            } else {
+                onDragMoved?(location)
+            }
+        case .ended:
+            if isDraggingFromMenu {
+                isDraggingFromMenu = false
+                source = nil
+                onDragEnded?(location)
+            } else {
+                source = nil
+            }
+        case .cancelled, .failed:
+            if isDraggingFromMenu {
+                isDraggingFromMenu = false
+                source = nil
+                onDragCancelled?()
+            } else {
+                source = nil
+            }
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
 /// Grid icon with a UIKit context menu. The preview is the icon
 /// at 1.25x (60pt -> 75pt, the home screen's modest lift; 1.8x
 /// dwarfed the menu), and both the highlight and dismiss
@@ -401,6 +547,8 @@ private struct LCIconContextMenuView: UIViewRepresentable {
     let icon: UIImage
     let iconSize: CGFloat
     let shadowOpacity: Double
+    let model: LCAppModel
+    let dragTracker: LCAppMenuDragTracker?
     let onTap: () -> Void
     let menuProvider: () -> UIMenu
 
@@ -411,6 +559,7 @@ private struct LCIconContextMenuView: UIViewRepresentable {
     func makeUIView(context: Context) -> LCIconMenuUIView {
         let view = LCIconMenuUIView()
         view.coordinator = context.coordinator
+        view.dragTracker = dragTracker
         view.onTap = onTap
         view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
         update(view)
@@ -419,6 +568,7 @@ private struct LCIconContextMenuView: UIViewRepresentable {
 
     func updateUIView(_ view: LCIconMenuUIView, context: Context) {
         context.coordinator.parent = self
+        view.dragTracker = dragTracker
         view.onTap = onTap
         update(view)
     }
@@ -467,6 +617,22 @@ private struct LCIconContextMenuView: UIViewRepresentable {
 
         func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
+            willDisplayMenuFor configuration: UIContextMenuConfiguration,
+            animator: UIContextMenuInteractionAnimating?
+        ) {
+            parent.dragTracker?.menuWillDisplay(for: interaction, app: parent.model)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            willEndFor configuration: UIContextMenuConfiguration,
+            animator: UIContextMenuInteractionAnimating?
+        ) {
+            parent.dragTracker?.menuWillEnd(for: interaction)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
             previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
         ) -> UITargetedPreview? {
             targetedPreview(for: interaction)
@@ -498,6 +664,7 @@ private final class LCIconMenuUIView: UIView {
     let imageView = UIImageView()
     var iconSize: CGFloat = 60
     var onTap: (() -> Void)?
+    weak var dragTracker: LCAppMenuDragTracker?
     // Keeps the delegate alive for the interaction's lifetime.
     var coordinator: LCIconContextMenuView.Coordinator?
 
@@ -517,6 +684,13 @@ private final class LCIconMenuUIView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let window {
+            dragTracker?.attach(to: window)
+        }
     }
 
     override func layoutSubviews() {

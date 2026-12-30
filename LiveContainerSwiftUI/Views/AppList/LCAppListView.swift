@@ -63,14 +63,52 @@ final class LCAppListModelDelegate: NSObject, ObservableObject, LCAppModelDelega
     }
 }
 
-/// Cell frames in the app grid coordinate space, used to work out which
-/// slot a dragged icon is hovering over while rearranging. Keyed by
-/// "slot-<index>" so empty slots report frames too.
-private struct LCAppGridCellFramePreferenceKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
+/// Tracks the app grid container's view so its frame in window
+/// coordinates can be read on demand. A window-level pan recognizer
+/// reports window points; converting them through the live view (rather
+/// than a cached SwiftUI frame) keeps hit testing accurate after scroll
+/// and rotation, and avoids relying on SwiftUI's `.global` space on
+/// iPad split view. The anchor reader is a background view on each grid
+/// branch; only the branch currently rendered stays registered.
+final class LCGridWindowAnchor {
+    weak var view: UIView?
 
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
+    var windowFrame: CGRect? {
+        guard let view, let window = view.window else { return nil }
+        return view.convert(view.bounds, to: window)
+    }
+}
+
+private struct LCWindowFrameReader: UIViewRepresentable {
+    let anchor: LCGridWindowAnchor
+
+    func makeUIView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.anchor = anchor
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ view: ReaderView, context: Context) {
+        view.anchor = anchor
+    }
+
+    final class ReaderView: UIView {
+        weak var anchor: LCGridWindowAnchor?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                anchor?.view = self
+            } else if anchor?.view === self {
+                anchor?.view = nil
+            }
+        }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            nil
+        }
     }
 }
 
@@ -242,7 +280,12 @@ struct LCAppListView : View, LCAppBannerDelegate {
     @State private var draggingSlotIndex: Int?
     @State private var dragLocation: CGPoint?
     @State private var dragTargetSlotIndex: Int?
-    @State private var gridCellFrames: [String: CGRect] = [:]
+    /// Offset that keeps the icon's cell center at the same distance from
+    /// the finger it had when a context-menu long press turned into a
+    /// drag, so entering edit mode does not make the icon jump.
+    @State private var menuDragLocationOffset: CGSize = .zero
+    @State private var gridAnchor = LCGridWindowAnchor()
+    @StateObject private var menuDragTracker = LCAppMenuDragTracker()
     
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var layoutManager : LCAppLayoutManager
@@ -304,11 +347,55 @@ struct LCAppListView : View, LCAppBannerDelegate {
         return min(max(iconColumns, 3), maxColumns)
     }
 
-    private var gridColumns: [GridItem] {
-        let spacing: CGFloat = SharedModel.isPhone
+    private var gridColumnSpacing: CGFloat {
+        SharedModel.isPhone
             ? (clampedIconColumns >= 6 ? 10 : (clampedIconColumns == 5 ? 12 : 16))
             : 20
-        return Array(repeating: GridItem(.flexible(), spacing: spacing), count: clampedIconColumns)
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: gridColumnSpacing), count: clampedIconColumns)
+    }
+
+    private let gridHorizontalPadding: CGFloat = 20
+    private let gridTopPadding: CGFloat = 12
+    private let gridRowSpacing: CGFloat = 20
+
+    /// Height of one grid cell: icon + 6 + two-line name area (30).
+    private var gridCellHeight: CGFloat {
+        gridIconSize + 36
+    }
+
+    /// Width of one column for the grid's padded container width.
+    private func rearrangeCellWidth(containerWidth: CGFloat) -> CGFloat {
+        let columns = CGFloat(max(clampedIconColumns, 1))
+        let spacingTotal = gridColumnSpacing * (columns - 1)
+        let available = containerWidth - gridHorizontalPadding * 2 - spacingTotal
+        return max(1, available / columns)
+    }
+
+    /// Frame of a fixed grid slot in the edit grid's local coordinate
+    /// space (origin at the padded container's top-left). Computed
+    /// directly instead of measured, so hit testing never sees stale or
+    /// mid-animation frames.
+    private func rearrangeCellFrame(index: Int, containerWidth: CGFloat) -> CGRect {
+        let columns = max(clampedIconColumns, 1)
+        let cellWidth = rearrangeCellWidth(containerWidth: containerWidth)
+        let row = index / columns
+        let column = index % columns
+        let x = gridHorizontalPadding + CGFloat(column) * (cellWidth + gridColumnSpacing)
+        let y = gridTopPadding + CGFloat(row) * (gridCellHeight + gridRowSpacing)
+        return CGRect(x: x, y: y, width: cellWidth, height: gridCellHeight)
+    }
+
+    /// Total height of the edit grid for the slots currently shown.
+    private var rearrangeGridHeight: CGFloat {
+        let columns = max(clampedIconColumns, 1)
+        let count = renderedRearrangeSlots.count
+        let rows = max(1, (count + columns - 1) / columns)
+        return gridTopPadding
+            + CGFloat(rows) * gridCellHeight
+            + CGFloat(max(0, rows - 1)) * gridRowSpacing
     }
 
     private var gridIconSize: CGFloat {
@@ -395,7 +482,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
     }
 
     @ViewBuilder
-    private func gridCell(for app: LCAppModel) -> some View {
+    private func gridCell(for app: LCAppModel, allowsMenuDrag: Bool = false) -> some View {
         let isUpdateTarget = overlayTargetApp == app
         let cell = ZStack(alignment: .top) {
             LCAppGridCell(
@@ -411,7 +498,8 @@ struct LCAppListView : View, LCAppBannerDelegate {
             onUninstallRequest: { app in
                 uninstallTarget = app
                 uninstallConfirmPresented = true
-            }
+            },
+            menuDragTracker: allowsMenuDrag ? menuDragTracker : nil
             )
             .allowsHitTesting(!isUpdateTarget)
             if isUpdateTarget, let pending = sharedModel.pendingInstall {
@@ -592,7 +680,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
     @ViewBuilder
     private func normalSlotCell(slot: LCAppGridSlot) -> some View {
         if let app = slot.app {
-            gridCell(for: app)
+            gridCell(for: app, allowsMenuDrag: true)
         } else {
             emptySlotCell(editing: false)
         }
@@ -653,10 +741,10 @@ struct LCAppListView : View, LCAppBannerDelegate {
             }
     }
 
-    private func rearrangeSlotCell(slot: LCAppGridSlot) -> some View {
+    private func rearrangeSlotCell(slot: LCAppGridSlot, frame: CGRect, containerWidth: CGFloat) -> some View {
         let isDragging = draggingSlotIndex == slot.index
         var offset = CGSize.zero
-        if isDragging, let dragLocation, let frame = gridCellFrames["slot-\(slot.index)"] {
+        if isDragging, let dragLocation {
             offset = CGSize(
                 width: dragLocation.x - frame.midX,
                 height: dragLocation.y - frame.midY
@@ -684,7 +772,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
                     dragOffset: offset,
                     wigglePhase: slot.index % 2 == 0,
                     onDragChanged: { location in
-                        updateDrag(slotIndex: slot.index, location: location)
+                        updateDrag(slotIndex: slot.index, location: location, containerWidth: containerWidth)
                     },
                     onDragEnded: {
                         endDrag()
@@ -704,14 +792,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
                 .allowsHitTesting(false)
                 .animation(.easeInOut(duration: 0.15), value: isDragTarget)
         }
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: LCAppGridCellFramePreferenceKey.self,
-                    value: ["slot-\(slot.index)": proxy.frame(in: .named(LCAppGridCoordinateSpace.name))]
-                )
-            }
-        )
         .zIndex(isDragging ? 1 : 0)
     }
 
@@ -751,6 +831,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
         draggingSlotIndex = nil
         dragLocation = nil
         dragTargetSlotIndex = nil
+        menuDragLocationOffset = .zero
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = true
         }
@@ -764,6 +845,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
         draggingSlotIndex = nil
         dragLocation = nil
         dragTargetSlotIndex = nil
+        menuDragLocationOffset = .zero
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = false
         }
@@ -772,13 +854,15 @@ struct LCAppListView : View, LCAppBannerDelegate {
     /// The slot under the finger: frames expanded by half the grid
     /// spacing so the gaps belong to the nearest slot. Outside every
     /// expanded frame there is no target and the icon snaps back.
-    private func targetSlotIndex(at location: CGPoint) -> Int? {
+    private func targetSlotIndex(at location: CGPoint, containerWidth: CGFloat) -> Int? {
+        guard containerWidth > 0 else {
+            return nil
+        }
         var bestIndex: Int?
         var bestDistance = CGFloat.greatestFiniteMagnitude
-        for (key, frame) in gridCellFrames {
-            guard key.hasPrefix("slot-"), let index = Int(key.dropFirst(5)) else {
-                continue
-            }
+        let count = renderedRearrangeSlots.count
+        for index in 0..<count {
+            let frame = rearrangeCellFrame(index: index, containerWidth: containerWidth)
             guard frame.insetBy(dx: -10, dy: -10).contains(location) else {
                 continue
             }
@@ -793,7 +877,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
         return bestIndex
     }
 
-    private func updateDrag(slotIndex: Int, location: CGPoint) {
+    private func updateDrag(slotIndex: Int, location: CGPoint, containerWidth: CGFloat) {
         // The cell's high-priority drag gesture wins over the scroll
         // view's pan when the touch starts on an icon, so dragging an
         // icon never scrolls; scrolling still works from empty slots
@@ -805,7 +889,103 @@ struct LCAppListView : View, LCAppBannerDelegate {
             return
         }
         dragLocation = location
-        dragTargetSlotIndex = targetSlotIndex(at: location)
+        dragTargetSlotIndex = targetSlotIndex(at: location, containerWidth: containerWidth)
+    }
+
+    private var gridContainerWidth: CGFloat {
+        gridAnchor.windowFrame?.width ?? 0
+    }
+
+    /// Convert a window-coordinate point (the window pan recognizer
+    /// that takes over from the context menu) to the grid container's
+    /// local coordinate space.
+    private func gridLocalPoint(fromWindowPoint point: CGPoint) -> CGPoint? {
+        guard let origin = gridAnchor.windowFrame?.origin else { return nil }
+        return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+    }
+
+    private func configureMenuDragTracker() {
+        menuDragTracker.canBeginDrag = { _ in
+            self.canEditLayout
+        }
+        menuDragTracker.onDragBegan = { app, windowPoint in
+            self.beginMenuDrag(for: app, windowPoint: windowPoint)
+        }
+        menuDragTracker.onDragMoved = { windowPoint in
+            guard let sourceIndex = self.draggingSlotIndex,
+                  let location = self.gridDragLocation(fromWindowPoint: windowPoint) else {
+                return
+            }
+            self.updateDrag(
+                slotIndex: sourceIndex,
+                location: location,
+                containerWidth: self.gridContainerWidth
+            )
+        }
+        menuDragTracker.onDragEnded = { windowPoint in
+            if let sourceIndex = self.draggingSlotIndex,
+               let location = self.gridDragLocation(fromWindowPoint: windowPoint) {
+                self.updateDrag(
+                    slotIndex: sourceIndex,
+                    location: location,
+                    containerWidth: self.gridContainerWidth
+                )
+            }
+            self.endDrag()
+        }
+        menuDragTracker.onDragCancelled = {
+            self.cancelDrag()
+        }
+    }
+
+    /// Long press opened the menu and the finger kept moving: enter
+    /// edit mode and immediately pick up that icon as the dragged one,
+    /// so the same continuous touch keeps reordering the grid.
+    private func beginMenuDrag(for app: LCAppModel, windowPoint: CGPoint) {
+        guard !isRearranging, canEditLayout else {
+            return
+        }
+        beginRearranging()
+        guard isRearranging,
+              let sourceIndex = rearrangeSlots.firstIndex(where: { $0 === app }) else {
+            if isRearranging {
+                endRearranging()
+            }
+            return
+        }
+        guard let pointer = gridLocalPoint(fromWindowPoint: windowPoint) else {
+            return
+        }
+        // Keep the relative grab position: the cell center stays where
+        // it was and follows the finger's translation from here on.
+        let frame = rearrangeCellFrame(index: sourceIndex, containerWidth: gridContainerWidth)
+        menuDragLocationOffset = CGSize(
+            width: frame.midX - pointer.x,
+            height: frame.midY - pointer.y
+        )
+        let location = CGPoint(x: frame.midX, y: frame.midY)
+        draggingSlotIndex = sourceIndex
+        dragLocation = location
+        dragTargetSlotIndex = targetSlotIndex(at: location, containerWidth: gridContainerWidth)
+    }
+
+    /// Pointer position in grid coordinates, shifted by the grab offset
+    /// captured when the drag started so the icon tracks the finger.
+    private func gridDragLocation(fromWindowPoint point: CGPoint) -> CGPoint? {
+        guard let local = gridLocalPoint(fromWindowPoint: point) else { return nil }
+        return CGPoint(
+            x: local.x + menuDragLocationOffset.width,
+            y: local.y + menuDragLocationOffset.height
+        )
+    }
+
+    /// Cancel an in-flight drag without moving anything (edit mode,
+    /// with any already-made changes still pending, stays active).
+    private func cancelDrag() {
+        draggingSlotIndex = nil
+        dragLocation = nil
+        dragTargetSlotIndex = nil
+        menuDragLocationOffset = .zero
     }
 
     private func endDrag() {
@@ -813,6 +993,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
             draggingSlotIndex = nil
             dragLocation = nil
             dragTargetSlotIndex = nil
+            menuDragLocationOffset = .zero
         }
         guard let source = draggingSlotIndex,
               let target = dragTargetSlotIndex,
@@ -942,18 +1123,29 @@ struct LCAppListView : View, LCAppBannerDelegate {
                     .hidden()
 
                     if isRearranging {
-                        LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(makeSlots(renderedRearrangeSlots)) { slot in
-                                rearrangeSlotCell(slot: slot)
+                        // All slots live in the view tree at once (no
+                        // LazyVGrid), so every icon already exists when
+                        // the drop animation starts and slides from its
+                        // old slot instead of being lazily created and
+                        // flying in from offscreen. Positions come from
+                        // the same grid math as the non-edit arrangements.
+                        GeometryReader { geo in
+                            let width = max(geo.size.width, 1)
+                            let cellWidth = rearrangeCellWidth(containerWidth: width)
+                            ZStack(alignment: .topLeading) {
+                                ForEach(makeSlots(renderedRearrangeSlots)) { slot in
+                                    let frame = rearrangeCellFrame(index: slot.index, containerWidth: width)
+                                    rearrangeSlotCell(slot: slot, frame: frame, containerWidth: width)
+                                        .frame(width: cellWidth, height: gridCellHeight)
+                                        .offset(x: frame.minX, y: frame.minY)
+                                }
                             }
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                            .background(blankArea(Color.clear))
+                            .coordinateSpace(name: LCAppGridCoordinateSpace.name)
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
-                        .background(blankArea(Color.clear))
-                        .coordinateSpace(name: LCAppGridCoordinateSpace.name)
-                        .onPreferenceChange(LCAppGridCellFramePreferenceKey.self) { frames in
-                            gridCellFrames = frames
-                        }
+                        .frame(height: rearrangeGridHeight)
+                        .background(LCWindowFrameReader(anchor: gridAnchor))
                     } else if let slots = customLayoutSlots {
                         // Free placement in effect: empty slots stay
                         // empty instead of icons compacting forward.
@@ -979,11 +1171,12 @@ struct LCAppListView : View, LCAppBannerDelegate {
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
                         .background(blankArea(Color.clear))
+                        .background(LCWindowFrameReader(anchor: gridAnchor))
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 20) {
                             ForEach(filteredApps, id: \.self) { app in
-                                gridCell(for: app)
+                                gridCell(for: app, allowsMenuDrag: true)
                             }
                             .transition(.scale)
                             if let pending = placeholderPendingInstall {
@@ -993,6 +1186,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
                         .background(blankArea(Color.clear))
+                        .background(LCWindowFrameReader(anchor: gridAnchor))
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     }
 
@@ -1079,6 +1273,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
             .homeNavigationBarMaterial(hasCustomBackground)
             .coordinateSpace(name: "scroll")
             .onAppear {
+                configureMenuDragTracker()
                 if !didAppear {
                     onAppear()
                 }
@@ -1326,6 +1521,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
             LCHelpView(isPresent: $helpPresent)
         }
         .onAppear() {
+            configureMenuDragTracker()
             if !isViewAppeared {
                 if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
                     Task { await openWebView(urlString: webpageUrlStr) }
