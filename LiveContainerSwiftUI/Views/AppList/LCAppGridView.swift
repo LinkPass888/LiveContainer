@@ -548,6 +548,21 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
     }
 
     func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+        itemPreviewParameters(in: collectionView, at: indexPath)
+    }
+
+    /// UIKit falls back to the default translucent rectangular box
+    /// on the frames while the dragged item settles into place
+    /// after release unless the drop preview parameters also carry
+    /// the transparent outline; reuse the drag silhouette here.
+    func collectionView(_ collectionView: UICollectionView, dropPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+        itemPreviewParameters(in: collectionView, at: indexPath)
+    }
+
+    /// Clear, shadow-less silhouette of a grid item (the icon with
+    /// its badges, or the pending icon), shared by the drag preview
+    /// and the drop-preview parameters.
+    private func itemPreviewParameters(in collectionView: UICollectionView, at indexPath: IndexPath) -> UIDragPreviewParameters {
         let parameters = UIDragPreviewParameters()
         parameters.backgroundColor = .clear
         parameters.shadowPath = nil
@@ -816,6 +831,8 @@ final class LCAppIconCell: UICollectionViewCell {
         iconView.frame = iconFrame.offsetBy(dx: -previewFrame.minX, dy: -previewFrame.minY)
         iconView.layer.cornerRadius = cornerRadius
         overlayView.frame = iconView.frame
+        overlayView.layer.cornerCurve = .continuous
+        overlayView.layer.cornerRadius = cornerRadius
         shadowView.frame = iconFrame
         shadowView.layer.shadowPath = UIBezierPath(
             roundedRect: shadowView.bounds,
@@ -1083,6 +1100,8 @@ final class LCAppPendingCell: UICollectionViewCell {
             cornerRadius: iconView.layer.cornerRadius
         ).cgPath
         overlayView.frame = iconView.frame
+        overlayView.layer.cornerCurve = .continuous
+        overlayView.layer.cornerRadius = iconView.layer.cornerRadius
         let nameWidth = max(0, bounds.width - 4)
         let fitted = nameLabel.sizeThatFits(CGSize(width: nameWidth, height: 30))
         nameLabel.frame = CGRect(x: 2, y: side + 6, width: nameWidth, height: min(30, ceil(fitted.height)))
@@ -1143,6 +1162,8 @@ final class LCAppProgressOverlayView: UIView {
         clipsToBounds = true
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = bounds.width * IconImageView.cornerRadiusRatio
         dimView.backgroundColor = UIColor.black.withAlphaComponent(0.38)
         dimView.isUserInteractionEnabled = false
         addSubview(dimView)
@@ -1206,6 +1227,8 @@ final class LCAppProgressOverlayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = bounds.width * IconImageView.cornerRadiusRatio
         dimView.frame = bounds
         let ringSide = bounds.width * 0.52
         let ringFrame = CGRect(

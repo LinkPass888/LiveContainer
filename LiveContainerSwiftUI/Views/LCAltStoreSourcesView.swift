@@ -1439,13 +1439,7 @@ struct LCSourcesView: View {
             errorMessage = "lc.sources.error.missingDownload".loc
             return
         }
-        install(pending: PendingInstall(
-            name: app.name,
-            iconURL: app.iconURL,
-            bundleId: app.githubRepository == nil ? app.bundleIdentifier : nil,
-            phase: .downloading,
-            downloadURL: downloadURL
-        ))
+        install(pending: sharedModel.makePendingInstall(for: app, downloadURL: downloadURL))
     }
 
     /// Shared install entry point: the row button installs the latest

@@ -1241,11 +1241,17 @@ struct LCAppListView : View, LCAppBannerDelegate {
             }
             appRelativePath = installOptionChosen.nameOfFolderToInstall
             appToReplace = installOptionChosen.appToReplace
-            if installOptionChosen.isReplace,
-               sharedModel.pendingInstall?.id == pendingId {
-                // Progress moves onto the replaced app's icon for
-                // the rest of the install.
-                sharedModel.pendingInstall?.targetFolder = installOptionChosen.nameOfFolderToInstall
+            if sharedModel.pendingInstall?.id == pendingId {
+                if installOptionChosen.isReplace {
+                    // Progress moves onto the replaced app's icon for
+                    // the rest of the install.
+                    sharedModel.pendingInstall?.targetFolder = installOptionChosen.nameOfFolderToInstall
+                } else {
+                    // Installing alongside: drop any target folder
+                    // prefilled for a name-matched GitHub update so
+                    // the progress does not stay on the old icon.
+                    sharedModel.pendingInstall?.targetFolder = nil
+                }
                 sharedModel.pendingInstall?.bundleId = newAppInfo.bundleIdentifier()
             }
             if installOptionChosen.isReplace {

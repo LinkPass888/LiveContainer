@@ -18,14 +18,10 @@ struct LCSourceAppDetailView: View {
     let installState: LCSourceInstallState
     let onInstall: (PendingInstall) -> Void
 
+    @EnvironmentObject private var sharedModel: SharedModel
+
     private func install(version: AltStoreSourceAppVersion) {
-        onInstall(PendingInstall(
-            name: app.name,
-            iconURL: app.iconURL,
-            bundleId: app.githubRepository == nil ? app.bundleIdentifier : nil,
-            phase: .downloading,
-            downloadURL: version.downloadURL
-        ))
+        onInstall(sharedModel.makePendingInstall(for: app, downloadURL: version.downloadURL))
     }
 
     @Environment(\.openURL) private var openURL

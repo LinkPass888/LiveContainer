@@ -521,23 +521,7 @@ extension SharedModel {
     /// for this one; tapping update still installs over it only
     /// after the usual replace prompt.
     func githubSourceInstallState(repositoryName: String, latestVersion: String?) -> LCSourceInstallState {
-        let target = Self.normalizedAppName(repositoryName)
-        guard !target.isEmpty else {
-            return .install
-        }
-        let matches = (apps + hiddenApps + arm32EmuApps).filter { model in
-            let candidates = [
-                Self.normalizedAppName(model.displayName),
-                Self.normalizedAppName(model.bundleIdentifier.components(separatedBy: ".").last ?? ""),
-            ]
-            return candidates.contains { candidate in
-                guard !candidate.isEmpty else { return false }
-                if candidate == target { return true }
-                let shorter = min(candidate.count, target.count)
-                guard shorter >= 4 else { return false }
-                return candidate.hasPrefix(target) || target.hasPrefix(candidate)
-            }
-        }
+        let matches = githubSourceMatches(repositoryName: repositoryName, in: apps + hiddenApps + arm32EmuApps)
         guard !matches.isEmpty else {
             return .install
         }
@@ -571,6 +555,83 @@ extension SharedModel {
             return .open(matches[0])
         }
         return .update
+    }
+
+    /// Installed apps matching a GitHub repository app by name:
+    /// the repository name and the installed display name (or the
+    /// last component of its bundle identifier) are compared with
+    /// case, spaces and punctuation removed, and one being a prefix
+    /// of the other also counts ("Kazumi-Swift" vs the installed
+    /// "Kazumi"). Shared by githubSourceInstallState and
+    /// githubSourceOverlayTarget so the update judgement and the
+    /// home-grid progress overlay follow exactly the same rule.
+    private func githubSourceMatches(repositoryName: String, in installed: [LCAppModel]) -> [LCAppModel] {
+        let target = Self.normalizedAppName(repositoryName)
+        guard !target.isEmpty else {
+            return []
+        }
+        return installed.filter { model in
+            let candidates = [
+                Self.normalizedAppName(model.displayName),
+                Self.normalizedAppName(model.bundleIdentifier.components(separatedBy: ".").last ?? ""),
+            ]
+            return candidates.contains { candidate in
+                guard !candidate.isEmpty else { return false }
+                if candidate == target { return true }
+                let shorter = min(candidate.count, target.count)
+                guard shorter >= 4 else { return false }
+                return candidate.hasPrefix(target) || target.hasPrefix(candidate)
+            }
+        }
+    }
+
+    /// The visible, installed app whose home-grid icon should carry
+    /// the install/update progress for a GitHub repository app.
+    /// Matches with the same rule as githubSourceInstallState, but
+    /// only over the visible main grid (`apps`): hidden copies
+    /// (locked or unlocked) and 32-bit-only entries are left out so
+    /// an install started from the sources tab never reveals where
+    /// a hidden app sits. A unique match also returns its bundle
+    /// folder so the progress overlays that icon from the start;
+    /// with several same-named copies only the bundle identifier is
+    /// returned (when they agree) and the install flow's replace
+    /// choice moves the progress onto the chosen copy.
+    func githubSourceOverlayTarget(repositoryName: String) -> (bundleIdentifier: String, targetFolder: String?)? {
+        let matches = githubSourceMatches(repositoryName: repositoryName, in: apps)
+        guard let first = matches.first else { return nil }
+        if matches.count == 1 {
+            return (first.bundleIdentifier, first.appInfo.relativeBundlePath)
+        }
+        guard Set(matches.map { $0.bundleIdentifier }).count == 1 else { return nil }
+        return (first.bundleIdentifier, nil)
+    }
+
+    /// Pending install for one version of a source app, shared by the
+    /// sources list and detail page. Ordinary AltStore entries carry
+    /// their real bundle identifier. GitHub repository apps only
+    /// have a placeholder identifier, so the installed visible app
+    /// matched by name (githubSourceOverlayTarget) supplies the real
+    /// bundle identifier and, for a unique match, its bundle folder
+    /// — the progress then overlays the existing home-grid icon
+    /// instead of opening a placeholder with the repository avatar.
+    /// No match (a fresh install) keeps bundleId nil; the real icon
+    /// appears once the IPA is installed.
+    func makePendingInstall(for app: AltStoreSourceApp, downloadURL: URL) -> PendingInstall {
+        var bundleId: String? = app.bundleIdentifier
+        var targetFolder: String?
+        if app.githubRepository != nil {
+            let target = githubSourceOverlayTarget(repositoryName: app.name)
+            bundleId = target?.bundleIdentifier
+            targetFolder = target?.targetFolder
+        }
+        return PendingInstall(
+            name: app.name,
+            iconURL: app.iconURL,
+            bundleId: bundleId,
+            targetFolder: targetFolder,
+            phase: .downloading,
+            downloadURL: downloadURL
+        )
     }
 
     private static func normalizedAppName(_ name: String) -> String {
