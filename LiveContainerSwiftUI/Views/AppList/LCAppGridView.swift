@@ -465,6 +465,13 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
         }
     }
 
+    /// Transparent margin (in displayed preview points) kept around the
+    /// snapshot inside the previewProvider container. iOS wraps the
+    /// provided view in a continuous-rounded-corner container; the
+    /// bottom-right status badges touch the snapshot's corner, so without
+    /// this margin the corner mask slices a curved bite out of them.
+    private static let previewCornerInset: CGFloat = 14
+
     private func makeContextMenuConfiguration(identifier: IndexPath, icon: UIImage?,
                                               previewCell: LCAppIconCell?, iconSide: CGFloat,
                                               menu: @escaping () -> UIMenu) -> UIContextMenuConfiguration {
@@ -473,33 +480,41 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
         return UIContextMenuConfiguration(
             identifier: identifier as NSIndexPath,
             previewProvider: {
-                let imageView: UIImageView
-                let contentSize: CGSize
+                let controller = UIViewController()
                 if let previewSnapshot {
                     // The snapshot already contains the rounded icon,
                     // status badges and any progress overlay on a
-                    // transparent background, so no extra corner clip
-                    // is applied here (it would cut off the protruding
-                    // badges).
-                    imageView = UIImageView(image: previewSnapshot)
+                    // transparent background. Host it inside a clear
+                    // container with a transparent safe margin so the
+                    // system's corner mask on the preview container only
+                    // trims empty space and never reaches the protruding
+                    // badge circles.
+                    let inset = Self.previewCornerInset
+                    let contentSize = CGSize(width: previewSnapshot.size.width * 1.25 + inset * 2,
+                                             height: previewSnapshot.size.height * 1.25 + inset * 2)
+                    let container = UIView(frame: CGRect(origin: .zero, size: contentSize))
+                    container.backgroundColor = .clear
+                    container.isOpaque = false
+                    container.clipsToBounds = false
+                    let imageView = UIImageView(image: previewSnapshot)
+                    imageView.frame = container.bounds.insetBy(dx: inset, dy: inset)
                     imageView.contentMode = .scaleAspectFit
                     imageView.backgroundColor = .clear
                     imageView.isOpaque = false
                     imageView.clipsToBounds = false
-                    contentSize = CGSize(width: previewSnapshot.size.width * 1.25,
-                                         height: previewSnapshot.size.height * 1.25)
+                    container.addSubview(imageView)
+                    controller.view = container
+                    controller.preferredContentSize = contentSize
                 } else {
-                    imageView = UIImageView(image: icon)
+                    let imageView = UIImageView(image: icon)
                     imageView.contentMode = .scaleAspectFit
                     imageView.backgroundColor = .clear
                     imageView.layer.cornerRadius = previewSize * IconImageView.cornerRadiusRatio
                     imageView.layer.cornerCurve = .continuous
                     imageView.clipsToBounds = true
-                    contentSize = CGSize(width: previewSize, height: previewSize)
+                    controller.view = imageView
+                    controller.preferredContentSize = CGSize(width: previewSize, height: previewSize)
                 }
-                let controller = UIViewController()
-                controller.view = imageView
-                controller.preferredContentSize = contentSize
                 return controller
             },
             actionProvider: { _ in menu() }
