@@ -824,11 +824,40 @@ struct LCAppListView : View, LCAppBannerDelegate {
             return
         }
         // Drop on an empty slot: the icon moves there and its old slot
-        // stays empty. Drop on another icon: the two swap. Nothing
-        // else shifts or compacts. Dropping on an extra slot past the
-        // end extends the layout, keeping the gap before it.
+        // stays empty. Drop on another icon: the icons between the
+        // target and the nearest free slot (the dragged icon's own
+        // vacated slot at the latest) shift aside one step and the
+        // icon takes the target slot. Dragging toward the start
+        // pushes the icons up to the nearest gap later; dragging
+        // toward the end pulls the icons from the nearest gap
+        // earlier. Dropping on an extra slot past the end extends the
+        // layout, keeping the gap before it.
         var slots = renderedRearrangeSlots
-        slots.swapAt(source, target)
+        let moved = slots[source]
+        slots[source] = nil
+        if slots[target] == nil {
+            slots[target] = moved
+        } else if target < source {
+            // The vacated slot is to the right, so a gap exists.
+            var gap = target
+            while slots[gap] != nil {
+                gap += 1
+            }
+            for i in stride(from: gap, to: target, by: -1) {
+                slots[i] = slots[i - 1]
+            }
+            slots[target] = moved
+        } else {
+            // The vacated slot is to the left, so a gap exists.
+            var gap = target
+            while slots[gap] != nil {
+                gap -= 1
+            }
+            for i in gap..<target {
+                slots[i] = slots[i + 1]
+            }
+            slots[target] = moved
+        }
         while let last = slots.last, last == nil {
             slots.removeLast()
         }
