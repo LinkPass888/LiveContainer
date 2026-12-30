@@ -63,162 +63,22 @@ final class LCAppListModelDelegate: NSObject, ObservableObject, LCAppModelDelega
     }
 }
 
-/// Tracks the app grid container's view so its frame in window
-/// coordinates can be read on demand. A window-level pan recognizer
-/// reports window points; converting them through the live view (rather
-/// than a cached SwiftUI frame) keeps hit testing accurate after scroll
-/// and rotation, and avoids relying on SwiftUI's `.global` space on
-/// iPad split view. The anchor reader is a background view on each grid
-/// branch; only the branch currently rendered stays registered.
-final class LCGridWindowAnchor {
-    weak var view: UIView?
+/// PNG document used by the per-app "Save Icon" action (`fileExporter`).
+struct LCIconExportDocument: FileDocument {
+    var data: Data
 
-    var windowFrame: CGRect? {
-        guard let view, let window = view.window else { return nil }
-        return view.convert(view.bounds, to: window)
-    }
-}
+    static var readableContentTypes: [UTType] { [.png] }
 
-private struct LCWindowFrameReader: UIViewRepresentable {
-    let anchor: LCGridWindowAnchor
-
-    func makeUIView(context: Context) -> ReaderView {
-        let view = ReaderView()
-        view.anchor = anchor
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        return view
+    init(data: Data) {
+        self.data = data
     }
 
-    func updateUIView(_ view: ReaderView, context: Context) {
-        view.anchor = anchor
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
     }
 
-    final class ReaderView: UIView {
-        weak var anchor: LCGridWindowAnchor?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil {
-                anchor?.view = self
-            } else if anchor?.view === self {
-                anchor?.view = nil
-            }
-        }
-
-        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            nil
-        }
-    }
-}
-
-/// One fixed grid slot in the free-placement layout; `app` is nil for an
-/// empty slot. Identity follows the app so a dropped icon animates to
-/// its new slot instead of swapping contents in place.
-private struct LCAppGridSlot: Identifiable {
-    let index: Int
-    let app: LCAppModel?
-    let id: String
-}
-
-/// Placeholder home-screen icon for the app currently downloading /
-/// installing: dimmed icon (the source's remote icon, or the default
-/// icon for URL/file installs) with a progress ring (percentage
-/// centered inside it) and only the name below, sized exactly like
-/// LCAppGridCell (icon + 6 + 30 name area).
-/// Long-press offers cancel while downloading; once installing there
-/// is no menu at all, since the install phase cannot be cancelled.
-private struct LCPendingInstallCell: View {
-    let pending: PendingInstall
-    let iconSize: CGFloat
-    let onCustomBackground: Bool
-    /// Download fraction; negative means the total size is unknown.
-    let downloadProgress: Float
-    let installProgress: Float
-    let onCancel: () -> Void
-
-    /// Determinate fraction for the ring, or nil for a spinner
-    /// (unknown download size, or waiting on a user choice).
-    private var ringProgress: Float? {
-        switch pending.phase {
-        case .downloading:
-            return downloadProgress >= 0 ? min(downloadProgress, 1) : nil
-        case .installing:
-            return min(max(installProgress, 0), 1)
-        case .awaitingChoice:
-            return nil
-        }
-    }
-
-    var body: some View {
-        if pending.phase == .downloading {
-            content.contextMenu {
-                Button(role: .destructive) {
-                    onCancel()
-                } label: {
-                    Label("lc.common.cancel".loc, systemImage: "xmark.circle")
-                }
-            }
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                SourceIconView(url: pending.iconURL)
-                    .frame(width: iconSize, height: iconSize)
-                    .clipShape(RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous))
-                RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous)
-                    .fill(Color.black.opacity(0.38))
-                    .frame(width: iconSize, height: iconSize)
-                LCInstallProgressRing(progress: ringProgress, iconSize: iconSize)
-            }
-            .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
-            Text(pending.name)
-                .font(.system(size: 12))
-                .lineLimit(2)
-                .truncationMode(.tail)
-                .foregroundColor(onCustomBackground ? .white : .primary)
-                .shadow(color: .black.opacity(onCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-                .multilineTextAlignment(.center)
-                .frame(height: 30, alignment: .top)
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-    }
-}
-
-/// Progress ring with the percentage centered inside it, shared by
-/// the install placeholder icon and the overlay on an app being
-/// updated. Nil progress shows an indeterminate spinner instead.
-private struct LCInstallProgressRing: View {
-    let progress: Float?
-    let iconSize: CGFloat
-
-    var body: some View {
-        if let progress {
-            ZStack {
-                Circle()
-                    .stroke(Color.white.opacity(0.35), lineWidth: 3)
-                Circle()
-                    .trim(from: 0, to: CGFloat(progress))
-                    .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 0.2), value: progress)
-                Text("\(Int(progress * 100))%")
-                    .font(.system(size: max(9, iconSize * 0.18), weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            .frame(width: iconSize * 0.52, height: iconSize * 0.52)
-        } else {
-            ProgressView()
-                .progressViewStyle(.circular)
-                .tint(.white)
-        }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }
 
@@ -267,26 +127,17 @@ struct LCAppListView : View, LCAppBannerDelegate {
     
     @State private var helpPresent = false
 
-    // Rearrange (edit layout) mode: entered from the toolbar button or
-    // by long-pressing blank space on the home screen, icons wiggle and
-    // can be dropped on any fixed grid slot, leaving empty slots behind
-    // (free placement, no compaction or shifting of other icons). Slots
-    // persist in the saved layout order, where an empty-string entry is
-    // an empty slot: the layout manager skips entries matching no app
-    // while the slot-aware grid renders gaps for them.
+    // Edit layout mode: entered from the toolbar button or by
+    // long-pressing blank space on the home screen. Icons wiggle and
+    // the native collection view handles drag-and-drop reordering.
     @State private var isRearranging = false
-    @State private var rearrangeSlots: [LCAppModel?] = []
-    @State private var rearrangeDirty = false
-    @State private var draggingSlotIndex: Int?
-    @State private var dragLocation: CGPoint?
-    @State private var dragTargetSlotIndex: Int?
-    /// Offset that keeps the icon's cell center at the same distance from
-    /// the finger it had when a context-menu long press turned into a
-    /// drag, so entering edit mode does not make the icon jump.
-    @State private var menuDragLocationOffset: CGSize = .zero
-    @State private var gridAnchor = LCGridWindowAnchor()
-    @StateObject private var menuDragTracker = LCAppMenuDragTracker()
-    
+
+    // Save-icon exporter (the old SwiftUI grid cell owned this; the
+    // UIKit grid triggers it through the shared state below).
+    @State private var exportDocument = LCIconExportDocument(data: Data())
+    @State private var exportFileName = "Icon"
+    @State private var exportPresented = false
+
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var layoutManager : LCAppLayoutManager
     
@@ -343,71 +194,7 @@ struct LCAppListView : View, LCAppBannerDelegate {
     // MARK: - Home screen grid / background
 
     private var clampedIconColumns: Int {
-        let maxColumns = SharedModel.isPhone ? 6 : 10
-        return min(max(iconColumns, 3), maxColumns)
-    }
-
-    private var gridColumnSpacing: CGFloat {
-        SharedModel.isPhone
-            ? (clampedIconColumns >= 6 ? 10 : (clampedIconColumns == 5 ? 12 : 16))
-            : 20
-    }
-
-    private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: gridColumnSpacing), count: clampedIconColumns)
-    }
-
-    private let gridHorizontalPadding: CGFloat = 20
-    private let gridTopPadding: CGFloat = 12
-    private let gridRowSpacing: CGFloat = 20
-
-    /// Height of one grid cell: icon + 6 + two-line name area (30).
-    private var gridCellHeight: CGFloat {
-        gridIconSize + 36
-    }
-
-    /// Width of one column for the grid's padded container width.
-    private func rearrangeCellWidth(containerWidth: CGFloat) -> CGFloat {
-        let columns = CGFloat(max(clampedIconColumns, 1))
-        let spacingTotal = gridColumnSpacing * (columns - 1)
-        let available = containerWidth - gridHorizontalPadding * 2 - spacingTotal
-        return max(1, available / columns)
-    }
-
-    /// Frame of a fixed grid slot in the edit grid's local coordinate
-    /// space (origin at the padded container's top-left). Computed
-    /// directly instead of measured, so hit testing never sees stale or
-    /// mid-animation frames.
-    private func rearrangeCellFrame(index: Int, containerWidth: CGFloat) -> CGRect {
-        let columns = max(clampedIconColumns, 1)
-        let cellWidth = rearrangeCellWidth(containerWidth: containerWidth)
-        let row = index / columns
-        let column = index % columns
-        let x = gridHorizontalPadding + CGFloat(column) * (cellWidth + gridColumnSpacing)
-        let y = gridTopPadding + CGFloat(row) * (gridCellHeight + gridRowSpacing)
-        return CGRect(x: x, y: y, width: cellWidth, height: gridCellHeight)
-    }
-
-    /// Total height of the edit grid for the slots currently shown.
-    private var rearrangeGridHeight: CGFloat {
-        let columns = max(clampedIconColumns, 1)
-        let count = renderedRearrangeSlots.count
-        let rows = max(1, (count + columns - 1) / columns)
-        return gridTopPadding
-            + CGFloat(rows) * gridCellHeight
-            + CGFloat(max(0, rows - 1)) * gridRowSpacing
-    }
-
-    private var gridIconSize: CGFloat {
-        if SharedModel.isPhone {
-            switch clampedIconColumns {
-            case 3: return 68
-            case 5: return 54
-            case 6: return 46
-            default: return 60
-            }
-        }
-        return clampedIconColumns >= 9 ? 64 : 76
+        LCAppGridLayout.clampedColumns(iconColumns)
     }
 
     private var homeBackgroundFileName: String {
@@ -419,123 +206,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
             return false
         }
         return FileManager.default.fileExists(atPath: url.path)
-    }
-
-    private func makeSlots(_ slots: [LCAppModel?]) -> [LCAppGridSlot] {
-        slots.enumerated().map { index, app in
-            LCAppGridSlot(
-                index: index,
-                app: app,
-                id: app.map { "app-\(ObjectIdentifier($0))" } ?? "empty-\(index)"
-            )
-        }
-    }
-
-    /// Free-placement slots derived from the saved layout order, or nil
-    /// when free placement is not in effect (an active search, or no
-    /// empty slot was ever saved) and the compact grid should show
-    /// instead. Hidden apps never take part: their ids in the saved
-    /// layout order are skipped here and their own section below stays
-    /// compact.
-    private var customLayoutSlots: [LCAppModel?]? {
-        let manager = layoutManager
-        guard searchContext.query.isEmpty,
-              searchContext.debouncedQuery.isEmpty,
-              manager.layoutOrder.contains("") else {
-            return nil
-        }
-        var visibleById: [String: LCAppModel] = [:]
-        for app in filteredApps {
-            if let id = manager.identifier(for: app) {
-                visibleById[id] = app
-            }
-        }
-        var slots: [LCAppModel?] = []
-        var placedIds = Set<String>()
-        for entry in manager.layoutOrder {
-            if entry.isEmpty {
-                slots.append(nil)
-            } else if let app = visibleById[entry], !placedIds.contains(entry) {
-                placedIds.insert(entry)
-                slots.append(app)
-            }
-            // Entries for hidden or uninstalled apps take no slot.
-        }
-        // Apps missing from the saved layout (new installs) land in the
-        // first empty slot, or at the end when there is none. This is
-        // computed on every render, so it is stable, and entering edit
-        // mode materializes it into the saved layout.
-        var unplaced = filteredApps.filter { app in
-            guard let id = manager.identifier(for: app) else {
-                return true
-            }
-            return !placedIds.contains(id)
-        }
-        for index in slots.indices where slots[index] == nil && !unplaced.isEmpty {
-            slots[index] = unplaced.removeFirst()
-        }
-        slots.append(contentsOf: unplaced.map { Optional($0) })
-        while let last = slots.last, last == nil {
-            slots.removeLast()
-        }
-        return slots
-    }
-
-    @ViewBuilder
-    private func gridCell(for app: LCAppModel, allowsMenuDrag: Bool = false) -> some View {
-        let isUpdateTarget = overlayTargetApp == app
-        let cell = ZStack(alignment: .top) {
-            LCAppGridCell(
-            model: app,
-            delegate: self,
-            darkModeIcon: darkModeIcon,
-            onCustomBackground: hasCustomBackground,
-            iconSize: gridIconSize,
-            onError: { message in
-                errorInfo = message
-                errorShow = true
-            },
-            onUninstallRequest: { app in
-                uninstallTarget = app
-                uninstallConfirmPresented = true
-            },
-            menuDragTracker: allowsMenuDrag ? menuDragTracker : nil
-            )
-            .allowsHitTesting(!isUpdateTarget)
-            if isUpdateTarget, let pending = sharedModel.pendingInstall {
-                // Updating in place, like iOS: dim the original icon
-                // and show progress on it. The overlay swallows taps
-                // so the half-replaced app cannot launch.
-                RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
-                    .fill(Color.black.opacity(0.38))
-                    .frame(width: gridIconSize, height: gridIconSize)
-                LCInstallProgressRing(
-                    progress: pendingRingProgress(pending),
-                    iconSize: gridIconSize
-                )
-                .frame(width: gridIconSize, height: gridIconSize)
-            }
-        }
-        if isUpdateTarget, let pending = sharedModel.pendingInstall {
-            if pending.phase == .downloading {
-                cell
-                    .contentShape(Rectangle())
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            downloadHelper.cancel()
-                        } label: {
-                            Label("lc.common.cancel".loc, systemImage: "xmark.circle")
-                        }
-                    }
-                    .id(pending.id)
-            } else {
-                cell
-                    .contentShape(Rectangle())
-                    .id(pending.id)
-            }
-        } else {
-            cell
-        }
     }
 
     // MARK: - Pending install placeholder
@@ -609,22 +279,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
         }
     }
 
-    private func pendingInstallCell(_ pending: PendingInstall) -> some View {
-        LCPendingInstallCell(
-            pending: pending,
-            iconSize: gridIconSize,
-            onCustomBackground: hasCustomBackground,
-            downloadProgress: downloadHelper.downloadProgress,
-            installProgress: installProgressPercentage,
-            onCancel: {
-                downloadHelper.cancel()
-            }
-        )
-        // Per-install identity so the next install gets a fresh cell
-        // (icon state included) instead of reusing the previous one.
-        .id(pending.id)
-    }
-
     /// Handle a request queued by an add-on or the InstallAppNotification
     /// handler (open a URL or install an IPA). Our own URL dispatch keeps
     /// using `deepLink`; this path is what upstream's tab view uses.
@@ -677,135 +331,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
         Task { await installFromUrl(urlStr: downloadURL.absoluteString, metadata: pending) }
     }
 
-    @ViewBuilder
-    private func normalSlotCell(slot: LCAppGridSlot) -> some View {
-        if let app = slot.app {
-            gridCell(for: app, allowsMenuDrag: true)
-        } else {
-            emptySlotCell(editing: false)
-        }
-    }
-
-    /// An empty slot keeps the exact height of an icon cell (icon +
-    /// spacing + two-line name) so rows stay aligned. In edit mode it
-    /// shows a dashed placeholder as a drop target; outside edit mode
-    /// it is invisible blank space that still long-presses into edit
-    /// mode like any other blank area.
-    private func emptySlotCell(editing: Bool) -> some View {
-        VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio)
-                .strokeBorder(
-                    Color.secondary.opacity(editing ? 0.35 : 0),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                )
-                .background(
-                    RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio)
-                        .fill(Color.secondary.opacity(editing ? 0.08 : 0))
-                )
-                .frame(width: gridIconSize, height: gridIconSize)
-            Color.clear
-                .frame(height: 30)
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isRearranging {
-                endRearranging()
-            }
-        }
-        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
-            if !isRearranging {
-                beginRearranging()
-            }
-        }
-    }
-
-    /// Blank-area behavior, home-screen style: long-press enters edit
-    /// mode, tap while editing leaves it. Applied to the grid's
-    /// background (the gaps between icons) and the blank area below
-    /// the grid; icon cells cover their own frames, so their tap and
-    /// context menu are unaffected. Movement cancels both gestures,
-    /// so scrolling still wins over a moving finger.
-    private func blankArea<Content: View>(_ content: Content) -> some View {
-        content
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isRearranging {
-                    endRearranging()
-                }
-            }
-            .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
-                if !isRearranging {
-                    beginRearranging()
-                }
-            }
-    }
-
-    private func rearrangeSlotCell(slot: LCAppGridSlot, frame: CGRect, containerWidth: CGFloat) -> some View {
-        let isDragging = draggingSlotIndex == slot.index
-        var offset = CGSize.zero
-        if isDragging, let dragLocation {
-            offset = CGSize(
-                width: dragLocation.x - frame.midX,
-                height: dragLocation.y - frame.midY
-            )
-        }
-        let isDragTarget = dragTargetSlotIndex == slot.index && draggingSlotIndex != slot.index
-        return Group {
-            if let app = slot.app {
-                LCAppGridCell(
-                    model: app,
-                    delegate: self,
-                    darkModeIcon: darkModeIcon,
-                    onCustomBackground: hasCustomBackground,
-                    iconSize: gridIconSize,
-                    onError: { message in
-                        errorInfo = message
-                        errorShow = true
-                    },
-                    onUninstallRequest: { app in
-                        uninstallTarget = app
-                        uninstallConfirmPresented = true
-                    },
-                    isEditing: true,
-                    isDragging: isDragging,
-                    dragOffset: offset,
-                    wigglePhase: slot.index % 2 == 0,
-                    onDragChanged: { location in
-                        updateDrag(slotIndex: slot.index, location: location, containerWidth: containerWidth)
-                    },
-                    onDragEnded: {
-                        endDrag()
-                    }
-                )
-            } else {
-                emptySlotCell(editing: true)
-            }
-        }
-        // Drag-target wash covers only the icon square (top-centered),
-        // not the whole cell incl. the name; fades in/out as the
-        // target slot changes.
-        .overlay(alignment: .top) {
-            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
-                .fill(Color.accentColor.opacity(isDragTarget ? 0.18 : 0))
-                .frame(width: gridIconSize, height: gridIconSize)
-                .allowsHitTesting(false)
-                .animation(.easeInOut(duration: 0.15), value: isDragTarget)
-        }
-        .zIndex(isDragging ? 1 : 0)
-    }
-
-    /// Extra empty slots shown below the layout in edit mode so icons
-    /// can be dropped past the current end, leaving empty rows behind.
-    /// One phone row; iPad columns are adaptive, so show more.
-    private var editExtraSlotCount: Int {
-        SharedModel.isPhone ? 4 : 8
-    }
-
-    private var renderedRearrangeSlots: [LCAppModel?] {
-        rearrangeSlots + Array<LCAppModel?>(repeating: nil, count: editExtraSlotCount)
-    }
-
     private var canEditLayout: Bool {
         sharedModel.pendingInstall == nil &&
         searchContext.query.isEmpty &&
@@ -814,287 +339,287 @@ struct LCAppListView : View, LCAppBannerDelegate {
     }
 
     private func beginRearranging() {
-        // Searching shows the compact filtered grid and never enters
-        // edit mode; the hidden section does not take part either.
-        // No rearranging while an install placeholder is up: the
-        // placeholder is not a rearrangeable slot, and dropping an
-        // icon where the new app will land would fight the layout
-        // the install is about to join.
-        guard !isRearranging, canEditLayout else {
-            return
-        }
-        // From a layout with blank slots, edit those slots; otherwise
-        // snapshot the order on screen. Nothing is saved until an icon
-        // actually moves.
-        rearrangeSlots = customLayoutSlots ?? filteredApps.map { Optional($0) }
-        rearrangeDirty = false
-        draggingSlotIndex = nil
-        dragLocation = nil
-        dragTargetSlotIndex = nil
-        menuDragLocationOffset = .zero
+        guard !isRearranging, canEditLayout else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = true
         }
     }
 
     private func endRearranging() {
-        if rearrangeDirty {
-            saveRearrangeSlots()
-        }
-        rearrangeDirty = false
-        draggingSlotIndex = nil
-        dragLocation = nil
-        dragTargetSlotIndex = nil
-        menuDragLocationOffset = .zero
+        guard isRearranging else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = false
         }
     }
 
-    /// The slot under the finger: frames expanded by half the grid
-    /// spacing so the gaps belong to the nearest slot. Outside every
-    /// expanded frame there is no target and the icon snaps back.
-    private func targetSlotIndex(at location: CGPoint, containerWidth: CGFloat) -> Int? {
-        guard containerWidth > 0 else {
-            return nil
-        }
-        var bestIndex: Int?
-        var bestDistance = CGFloat.greatestFiniteMagnitude
-        let count = renderedRearrangeSlots.count
-        for index in 0..<count {
-            let frame = rearrangeCellFrame(index: index, containerWidth: containerWidth)
-            guard frame.insetBy(dx: -10, dy: -10).contains(location) else {
-                continue
-            }
-            let dx = location.x - frame.midX
-            let dy = location.y - frame.midY
-            let distance = dx * dx + dy * dy
-            if distance < bestDistance {
-                bestDistance = distance
-                bestIndex = index
-            }
-        }
-        return bestIndex
+    /// Persist the compact main-grid order into LCCustomSortOrder,
+    /// keeping ids that were not on screen (hidden apps) in their
+    /// previous relative order after the grid. Empty placeholder
+    /// entries from old free-placement layouts are dropped.
+    private func saveGridOrder(_ orderedApps: [LCAppModel]) {
+        let manager = layoutManager
+        let ids: [String] = orderedApps.compactMap { manager.identifier(for: $0) }
+        let placed = Set(ids)
+        let remaining = manager.layoutOrder.filter { !$0.isEmpty && !placed.contains($0) }
+        manager.layoutOrder = ids + remaining
     }
 
-    private func updateDrag(slotIndex: Int, location: CGPoint, containerWidth: CGFloat) {
-        // The cell's high-priority drag gesture wins over the scroll
-        // view's pan when the touch starts on an icon, so dragging an
-        // icon never scrolls; scrolling still works from empty slots
-        // and blank areas. Other icons do not move out of the way.
-        if draggingSlotIndex == nil {
-            draggingSlotIndex = slotIndex
+    /// Snapshot handed to the UIKit collection grid.
+    private var gridState: LCAppGridState {
+        let strictHiding = LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding")
+        let unlocked = sharedModel.isHiddenAppUnlocked
+        let showHidden = strictHiding ? unlocked : !sharedModel.hiddenApps.isEmpty
+        let hidden = unlocked ? filteredHiddenApps : []
+        let skeletons = (showHidden && !unlocked) ? filteredHiddenApps.count : 0
+
+        var footerParts: [String] = []
+        if showHidden && sharedModel.hiddenApps.isEmpty {
+            footerParts.append("lc.appList.hideAppTip".loc)
         }
-        guard draggingSlotIndex == slotIndex else {
-            return
+        let appCount = unlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
+        if appCount > 0 || !searchContext.debouncedQuery.isEmpty {
+            footerParts.append("lc.appList.appCounter %lld".localizeWithFormat(appCount))
+        } else {
+            footerParts.append((sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2" : "lc.appList.installTip").loc)
         }
-        dragLocation = location
-        dragTargetSlotIndex = targetSlotIndex(at: location, containerWidth: containerWidth)
+        if sharedModel.multiLCStatus == 2 {
+            footerParts.append("lc.appList.manageInPrimaryTip".loc)
+        }
+
+        let pending = sharedModel.pendingInstall
+        return LCAppGridState(
+            apps: filteredApps,
+            hiddenApps: hidden,
+            showHiddenSection: showHidden,
+            hiddenUnlocked: unlocked,
+            hiddenSkeletonCount: skeletons,
+            placeholder: placeholderPendingInstall,
+            overlayTarget: overlayTargetApp,
+            pendingPhase: pending?.phase,
+            pendingProgress: pending.flatMap { pendingRingProgress($0) },
+            footerText: footerParts.joined(separator: "\n\n"),
+            darkIcon: darkModeIcon,
+            columns: clampedIconColumns,
+            hasCustomBackground: hasCustomBackground,
+            isEditing: isRearranging,
+            canEditLayout: canEditLayout
+        )
     }
 
-    private var gridContainerWidth: CGFloat {
-        gridAnchor.windowFrame?.width ?? 0
+    private var gridCallbacks: LCAppGridCallbacks {
+        LCAppGridCallbacks(
+            menu: { model in makeAppContextMenu(for: model) },
+            launch: { model in launchFromGrid(model) },
+            unlockHidden: { Task { await authenticateUser() } },
+            requestEdit: { beginRearranging() },
+            exitEdit: { endRearranging() },
+            reorder: { ordered in saveGridOrder(ordered) },
+            cancelDownload: { downloadHelper.cancel() },
+            openDroppedURL: { url in handleDroppedGridURL(url) }
+        )
     }
 
-    /// Convert a window-coordinate point (the window pan recognizer
-    /// that takes over from the context menu) to the grid container's
-    /// local coordinate space.
-    private func gridLocalPoint(fromWindowPoint point: CGPoint) -> CGPoint? {
-        guard let origin = gridAnchor.windowFrame?.origin else { return nil }
-        return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
-    }
-
-    private func configureMenuDragTracker() {
-        menuDragTracker.canBeginDrag = { _ in
-            self.canEditLayout
-        }
-        menuDragTracker.onDragBegan = { app, windowPoint in
-            self.beginMenuDrag(for: app, windowPoint: windowPoint)
-        }
-        menuDragTracker.onDragMoved = { windowPoint in
-            guard let sourceIndex = self.draggingSlotIndex,
-                  let location = self.gridDragLocation(fromWindowPoint: windowPoint) else {
+    private func handleDroppedGridURL(_ url: URL) {
+        Task {
+            guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
                 return
             }
-            self.updateDrag(
-                slotIndex: sourceIndex,
-                location: location,
-                containerWidth: self.gridContainerWidth
-            )
-        }
-        menuDragTracker.onDragEnded = { windowPoint in
-            if let sourceIndex = self.draggingSlotIndex,
-               let location = self.gridDragLocation(fromWindowPoint: windowPoint) {
-                self.updateDrag(
-                    slotIndex: sourceIndex,
-                    location: location,
-                    containerWidth: self.gridContainerWidth
-                )
-            }
-            self.endDrag()
-        }
-        menuDragTracker.onDragCancelled = {
-            self.cancelDrag()
+            await openWebView(urlString: urlToOpen)
         }
     }
 
-    /// Long press opened the menu and the finger kept moving: enter
-    /// edit mode and immediately pick up that icon as the dragged one,
-    /// so the same continuous touch keeps reordering the grid.
-    private func beginMenuDrag(for app: LCAppModel, windowPoint: CGPoint) {
-        guard !isRearranging, canEditLayout else {
-            return
+    // MARK: - Grid actions (ported from the old SwiftUI grid cell)
+
+    private func launchFromGrid(_ model: LCAppModel) {
+        model.launchFromHomeScreen { message in
+            errorInfo = message
+            errorShow = true
         }
-        beginRearranging()
-        guard isRearranging,
-              let sourceIndex = rearrangeSlots.firstIndex(where: { $0 === app }) else {
-            if isRearranging {
-                endRearranging()
-            }
-            return
-        }
-        guard let pointer = gridLocalPoint(fromWindowPoint: windowPoint) else {
-            return
-        }
-        // Keep the relative grab position: the cell center stays where
-        // it was and follows the finger's translation from here on.
-        let frame = rearrangeCellFrame(index: sourceIndex, containerWidth: gridContainerWidth)
-        menuDragLocationOffset = CGSize(
-            width: frame.midX - pointer.x,
-            height: frame.midY - pointer.y
-        )
-        let location = CGPoint(x: frame.midX, y: frame.midY)
-        draggingSlotIndex = sourceIndex
-        dragLocation = location
-        dragTargetSlotIndex = targetSlotIndex(at: location, containerWidth: gridContainerWidth)
     }
 
-    /// Pointer position in grid coordinates, shifted by the grab offset
-    /// captured when the drag started so the icon tracks the finger.
-    private func gridDragLocation(fromWindowPoint point: CGPoint) -> CGPoint? {
-        guard let local = gridLocalPoint(fromWindowPoint: point) else { return nil }
-        return CGPoint(
-            x: local.x + menuDragLocationOffset.width,
-            y: local.y + menuDragLocationOffset.height
-        )
-    }
-
-    /// Cancel an in-flight drag without moving anything (edit mode,
-    /// with any already-made changes still pending, stays active).
-    private func cancelDrag() {
-        draggingSlotIndex = nil
-        dragLocation = nil
-        dragTargetSlotIndex = nil
-        menuDragLocationOffset = .zero
-    }
-
-    private func endDrag() {
-        defer {
-            draggingSlotIndex = nil
-            dragLocation = nil
-            dragTargetSlotIndex = nil
-            menuDragLocationOffset = .zero
+    private func runGridApp(_ model: LCAppModel, multitask: Bool? = nil) async {
+        if model.appInfo.isLocked && !DataManager.shared.model.isHiddenAppUnlocked {
+            do {
+                if !(try await LCUtils.authenticateUser()) {
+                    return
+                }
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+                return
+            }
         }
-        guard let source = draggingSlotIndex,
-              let target = dragTargetSlotIndex,
-              target != source,
-              rearrangeSlots.indices.contains(source),
-              rearrangeSlots[source] != nil,
-              // Frames can briefly outlive a layout that just shrank.
-              target < renderedRearrangeSlots.count else {
+        do {
+            try await model.runApp(multitask: multitask)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+
+    private func openDataFolder(for model: LCAppModel) {
+        guard let folderName = model.uiSelectedContainer?.folderName,
+              let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") else {
             return
         }
-        // Drop on an empty slot: the icon moves there and its old slot
-        // stays empty. Drop on another icon: the icons between the
-        // target and the nearest free slot (the dragged icon's own
-        // vacated slot at the latest) shift aside one step and the
-        // icon takes the target slot. Dragging toward the start
-        // pushes the icons up to the nearest gap later; dragging
-        // toward the end pulls the icons from the nearest gap
-        // earlier. Dropping on an extra slot past the end extends the
-        // layout, keeping the gap before it.
-        var slots = renderedRearrangeSlots
-        let moved = slots[source]
-        slots[source] = nil
-        if slots[target] == nil {
-            slots[target] = moved
-        } else if target < source {
-            // The vacated slot is to the right, so a gap exists.
-            var gap = target
-            while slots[gap] != nil {
-                gap += 1
-            }
-            for i in stride(from: gap, to: target, by: -1) {
-                slots[i] = slots[i - 1]
-            }
-            slots[target] = moved
+        UIApplication.shared.open(url)
+    }
+
+    private func copyLaunchUrl(for model: LCAppModel) {
+        guard let relativeBundlePath = model.appInfo.relativeBundlePath else {
+            return
+        }
+        if let folderName = model.uiSelectedContainer?.folderName {
+            UIPasteboard.general.string = "livecontainer://livecontainer-launch?bundle-name=\(relativeBundlePath)&container-folder-name=\(folderName)"
         } else {
-            // The vacated slot is to the left, so a gap exists.
-            var gap = target
-            while slots[gap] != nil {
-                gap -= 1
-            }
-            for i in gap..<target {
-                slots[i] = slots[i + 1]
-            }
-            slots[target] = moved
+            UIPasteboard.general.string = "livecontainer://livecontainer-launch?bundle-name=\(relativeBundlePath)"
         }
-        while let last = slots.last, last == nil {
-            slots.removeLast()
-        }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            rearrangeSlots = slots
-        }
-        rearrangeDirty = true
-        saveRearrangeSlots()
     }
 
-    private func saveRearrangeSlots() {
-        let manager = layoutManager
-        var slots = rearrangeSlots
-        while let last = slots.last, last == nil {
-            slots.removeLast()
+    private func createAppClip(for model: LCAppModel) async {
+        guard let style = await promptForGeneratedIconStyle() else {
+            return
         }
-        // Empty slots persist as empty-string entries. An app without a
-        // unique identifier also lands here as an empty entry and is
-        // then refilled into the first empty slot on the next render,
-        // same as a new install.
-        let slotIds: [String] = slots.map { slot in
-            slot.flatMap { manager.identifier(for: $0) } ?? ""
+        do {
+            guard let profile = model.appInfo.generateWebClipConfig(
+                withContainerId: model.uiSelectedContainer?.folderName,
+                iconStyle: style
+            ) else {
+                throw CocoaError(.propertyListWriteInvalid)
+            }
+            let data = try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
+            installMdm(data: data)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
-        let placedIds = Set(slotIds.filter { !$0.isEmpty })
-        // Keep ids that were not on screen (hidden apps) in their
-        // previous relative order after the slots.
-        let remainingIds = manager.layoutOrder.filter {
-            !$0.isEmpty && !placedIds.contains($0)
-        }
-        manager.layoutOrder = slotIds + remainingIds
     }
 
-    private var hiddenAppsGrid: some View {
-        LazyVGrid(columns: gridColumns, spacing: 20) {
-            ForEach(filteredHiddenApps, id: \.self) { app in
-                if sharedModel.isHiddenAppUnlocked {
-                    gridCell(for: app)
-                } else {
-                    LCAppSkeletonGridCell(iconSize: gridIconSize)
-                        .onTapGesture {
-                            Task { await authenticateUser() }
-                        }
+    private func saveAppIcon(for model: LCAppModel) async {
+        guard let style = await promptForGeneratedIconStyle() else {
+            return
+        }
+        do {
+            guard let image = model.appInfo.generateLiveContainerWrappedIcon(with: style),
+                  let imageData = image.pngData() else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let displayName = model.displayName.replacingOccurrences(of: "/", with: "_")
+            exportDocument = LCIconExportDocument(data: imageData)
+            exportFileName = "\(displayName) Icon"
+            // Let the icon style selector alert finish dismissing first,
+            // otherwise the exporter presentation can be dropped.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                exportPresented = true
+            }
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+
+    private func openAppSettings(_ model: LCAppModel) {
+        openNavigationView(view: AnyView(LCAppSettingsView(model: model)))
+    }
+
+    /// Full long-press menu: multi-container switch, version, open data
+    /// folder, run/multitask, add-to-home-screen submenu, settings and
+    /// uninstall. Same items and order as the old SwiftUI grid cell.
+    private func makeAppContextMenu(for model: LCAppModel) -> UIMenu {
+        var children: [UIMenuElement] = []
+
+        if model.uiContainers.count > 1 {
+            let containerActions = model.uiContainers.map { container in
+                UIAction(
+                    title: container.name,
+                    state: container == model.uiSelectedContainer ? .on : .off
+                ) { _ in
+                    model.uiSelectedContainer = container
                 }
             }
-            .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
+            children.append(UIMenu(
+                title: "Containers",
+                options: .displayInline,
+                children: containerActions
+            ))
         }
-    }
 
-    private func sectionHeader(_ title: String) -> some View {
-        HStack {
-            Text(title)
-                .font(.system(.title2).bold())
-                .foregroundColor(hasCustomBackground ? .white : .primary)
-                .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-            Spacer()
+        var actions: [UIMenuElement] = []
+        actions.append(UIAction(
+            title: "\(("lc.sources.detail.version").loc) \(model.version)",
+            image: UIImage(systemName: "info.circle"),
+            attributes: .disabled
+        ) { _ in })
+        if !model.uiIsShared, model.uiSelectedContainer != nil {
+            actions.append(UIAction(
+                title: "lc.appBanner.openDataFolder".loc,
+                image: UIImage(systemName: "folder")
+            ) { _ in
+                openDataFolder(for: model)
+            })
         }
+
+        if #available(iOS 16.0, *) {
+            let shouldLaunchInMultitaskMode = model.shouldLaunchInMultitaskMode
+            actions.append(UIAction(
+                title: shouldLaunchInMultitaskMode
+                    ? "lc.appBanner.run".loc
+                    : "lc.appBanner.multitask".loc,
+                image: UIImage(systemName: shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
+            ) { _ in
+                Task { await runGridApp(model, multitask: !shouldLaunchInMultitaskMode) }
+            })
+        }
+
+        actions.append(UIMenu(
+            title: "lc.appBanner.addToHomeScreen".loc,
+            image: UIImage(systemName: "plus.app"),
+            children: [
+                UIAction(
+                    title: "lc.appBanner.copyLaunchUrl".loc,
+                    image: UIImage(systemName: "link")
+                ) { _ in
+                    copyLaunchUrl(for: model)
+                },
+                UIAction(
+                    title: "lc.appBanner.saveAppIcon".loc,
+                    image: UIImage(systemName: "square.and.arrow.down")
+                ) { _ in
+                    Task { await saveAppIcon(for: model) }
+                },
+                UIAction(
+                    title: "lc.appBanner.createAppClip".loc,
+                    image: UIImage(systemName: "appclip")
+                ) { _ in
+                    Task { await createAppClip(for: model) }
+                },
+            ]
+        ))
+
+        actions.append(UIAction(
+            title: "lc.tabView.settings".loc,
+            image: UIImage(systemName: "gear")
+        ) { _ in
+            openAppSettings(model)
+        })
+
+        if !model.uiIsShared {
+            actions.append(UIAction(
+                title: "lc.appBanner.uninstall".loc,
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { _ in
+                uninstallTarget = model
+                uninstallConfirmPresented = true
+            })
+        }
+
+        children.append(UIMenu(
+            title: model.appInfo.relativeBundlePath ?? "",
+            options: .displayInline,
+            children: actions
+        ))
+        return UIMenu(children: children)
     }
 
     init() {
@@ -1110,219 +635,58 @@ struct LCAppListView : View, LCAppBannerDelegate {
                     dim: homeBackgroundDim
                 )
 
-            // ScrollViewReader only exists so a new install
-            // placeholder can be scrolled into view.
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    NavigationLink(
-                        destination: navigateTo,
-                        isActive: $isNavigationActive,
-                        label: {
-                            EmptyView()
-                    })
-                    .hidden()
+            NavigationLink(
+                destination: navigateTo,
+                isActive: $isNavigationActive,
+                label: {
+                    EmptyView()
+                })
+            .hidden()
 
-                    if isRearranging {
-                        // All slots live in the view tree at once (no
-                        // LazyVGrid), so every icon already exists when
-                        // the drop animation starts and slides from its
-                        // old slot instead of being lazily created and
-                        // flying in from offscreen. Positions come from
-                        // the same grid math as the non-edit arrangements.
-                        GeometryReader { geo in
-                            let width = max(geo.size.width, 1)
-                            let cellWidth = rearrangeCellWidth(containerWidth: width)
-                            ZStack(alignment: .topLeading) {
-                                ForEach(makeSlots(renderedRearrangeSlots)) { slot in
-                                    let frame = rearrangeCellFrame(index: slot.index, containerWidth: width)
-                                    rearrangeSlotCell(slot: slot, frame: frame, containerWidth: width)
-                                        .frame(width: cellWidth, height: gridCellHeight)
-                                        .offset(x: frame.minX, y: frame.minY)
-                                }
-                            }
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                            .background(blankArea(Color.clear))
-                            .coordinateSpace(name: LCAppGridCoordinateSpace.name)
-                        }
-                        .frame(height: rearrangeGridHeight)
-                        .background(LCWindowFrameReader(anchor: gridAnchor))
-                    } else if let slots = customLayoutSlots {
-                        // Free placement in effect: empty slots stay
-                        // empty instead of icons compacting forward.
-                        // The install placeholder takes the first
-                        // empty slot — where the new app will land —
-                        // or a new slot at the end when there is none.
-                        let pending = placeholderPendingInstall
-                        let pendingSlotIndex = pending == nil
-                            ? nil
-                            : (slots.firstIndex(where: { $0 == nil }) ?? slots.count)
-                        let displaySlots = pendingSlotIndex == slots.count
-                            ? slots + [nil]
-                            : slots
-                        LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(makeSlots(displaySlots)) { slot in
-                                if slot.index == pendingSlotIndex, let pending {
-                                    pendingInstallCell(pending)
-                                } else {
-                                    normalSlotCell(slot: slot)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
-                        .background(blankArea(Color.clear))
-                        .background(LCWindowFrameReader(anchor: gridAnchor))
-                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
-                    } else {
-                        LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(filteredApps, id: \.self) { app in
-                                gridCell(for: app, allowsMenuDrag: true)
-                            }
-                            .transition(.scale)
-                            if let pending = placeholderPendingInstall {
-                                pendingInstallCell(pending)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.top, 12)
-                        .background(blankArea(Color.clear))
-                        .background(LCWindowFrameReader(anchor: gridAnchor))
-                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
-                    }
-
-                    VStack {
-                        if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
-                            if sharedModel.isHiddenAppUnlocked {
-                                VStack(spacing: 12) {
-                                    sectionHeader("lc.appList.hiddenApps".loc)
-
-                                    LazyVGrid(columns: gridColumns, spacing: 20) {
-                                        ForEach(filteredHiddenApps, id: \.self) { app in
-                                            gridCell(for: app)
-                                        }
-                                        .transition(.scale)
-                                    }
-                                }
-                                .padding(.horizontal, 20)
-                                .padding(.top, 24)
-                                .transition(.opacity)
-                                .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
-
-                                if sharedModel.hiddenApps.count == 0 {
-                                    Text("lc.appList.hideAppTip".loc)
-                                        .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
-                                        .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-                                        .padding(.top, 8)
-                                }
-                            }
-                        } else if sharedModel.hiddenApps.count > 0 {
-                            VStack(spacing: 12) {
-                                sectionHeader("lc.appList.hiddenApps".loc)
-
-                                hiddenAppsGrid
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.top, 24)
-                            .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
-                        }
-
-                        let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
-                        Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
-                            .padding(.horizontal)
-                            .padding(.top, 24)
-                            .padding(.bottom, 12)
-                            .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
-                            .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-                            .animation(searchContext.isTyping ? nil : .easeInOut, value: appCount)
-                            .onTapGesture(count: 3) {
-                                Task { await authenticateUser() }
-                            }
-                    }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
-                    // The hidden section does not take part in free
-                    // placement; freeze it while editing so a drag
-                    // ending over it cannot launch or open a menu.
-                    .allowsHitTesting(!isRearranging)
-
-                    // Blank area below the grid: long-press enters edit
-                    // mode, tap while editing leaves it. This is the
-                    // reliable blank target when icons fill the grid
-                    // and only thin gaps remain between them.
-                    blankArea(
-                        Color.clear
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 72)
-                    )
-
-                    if sharedModel.multiLCStatus == 2 {
-                        Text("lc.appList.manageInPrimaryTip".loc)
-                            .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
-                            .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-                            .padding()
-                    }
-
-                }
+            LCAppGridHost(state: gridState, callbacks: gridCallbacks)
+                .ignoresSafeArea(.container, edges: .all)
                 .softTopScrollEdge()
-            // Searchable must live on the content inside the navigation
-            // view (not on the NavigationView itself) with the automatic
-            // drawer placement, otherwise the search bar never hides
-            // again when scrolling up.
-            .searchable(
-                text: $searchContext.query,
-                placement: .navigationBarDrawer(displayMode: .automatic)
-            )
-            .homeNavigationBarMaterial(hasCustomBackground)
-            .coordinateSpace(name: "scroll")
-            .onAppear {
-                configureMenuDragTracker()
-                if !didAppear {
-                    onAppear()
+                // Searchable must live on the content inside the navigation
+                // view (not on the NavigationView itself) with the automatic
+                // drawer placement, otherwise the search bar never hides
+                // again when scrolling up.
+                .searchable(
+                    text: $searchContext.query,
+                    placement: .navigationBarDrawer(displayMode: .automatic)
+                )
+                .homeNavigationBarMaterial(hasCustomBackground)
+                .onAppear {
+                    if !didAppear {
+                        onAppear()
+                    }
+                    // A source install may have claimed the placeholder
+                    // before this view ever mounted; pick it up now.
+                    consumePendingInstall()
+                    consumeAppRequest()
                 }
-                // A source install may have claimed the placeholder
-                // before this view ever mounted; pick it up now and
-                // bring the placeholder into view once the tab
-                // switch has settled.
-                consumePendingInstall()
-                consumeAppRequest()
-                if let pendingId = sharedModel.pendingInstall?.id {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        withAnimation {
-                            scrollProxy.scrollTo(pendingId, anchor: .center)
-                        }
+                .onChange(of: sharedModel.pendingInstall?.id) { _ in
+                    if sharedModel.pendingInstall?.phase == .downloading {
+                        // Indeterminate until the first progress callback,
+                        // not whatever the previous download ended at.
+                        downloadHelper.downloadProgress = -1
+                    }
+                    // New install, or the last one cleared: drop the old
+                    // observer and percentage so nothing stale carries
+                    // over to the next install.
+                    installObserver?.invalidate()
+                    installObserver = nil
+                    installProgressPercentage = 0.0
+                    consumePendingInstall()
+                }
+                .onChange(of: sharedModel.appRequest) { _ in
+                    consumeAppRequest()
+                }
+                .onChange(of: searchContext.query) { query in
+                    // Searching always shows the compact filtered grid.
+                    if !query.isEmpty && isRearranging {
+                        endRearranging()
                     }
                 }
-            }
-            .onChange(of: sharedModel.pendingInstall?.id) { pendingId in
-                if sharedModel.pendingInstall?.phase == .downloading {
-                    // Indeterminate until the first progress callback,
-                    // not whatever the previous download ended at.
-                    downloadHelper.downloadProgress = -1
-                }
-                // New install, or the last one cleared: drop the old
-                // observer and percentage so nothing stale carries
-                // over to the next install.
-                installObserver?.invalidate()
-                installObserver = nil
-                installProgressPercentage = 0.0
-                consumePendingInstall()
-                if let pendingId {
-                    // Let the placeholder land in the grid first.
-                    DispatchQueue.main.async {
-                        withAnimation {
-                            scrollProxy.scrollTo(pendingId, anchor: .center)
-                        }
-                    }
-                }
-            }
-            .onChange(of: sharedModel.appRequest) { _ in
-                consumeAppRequest()
-            }
-            .onChange(of: searchContext.query) { query in
-                // Searching always shows the compact filtered grid.
-                if !query.isEmpty && isRearranging {
-                    endRearranging()
-                }
-            }
-
             .navigationTitle("lc.appList.myApps".loc)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1386,10 +750,20 @@ struct LCAppListView : View, LCAppBannerDelegate {
                     }
                 }
             }
-            } // ScrollViewReader
             } // ZStack
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .fileExporter(
+            isPresented: $exportPresented,
+            document: exportDocument,
+            contentType: .png,
+            defaultFilename: exportFileName
+        ) { result in
+            if case .failure(let error) = result {
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+        }
         .alert("lc.common.error".loc, isPresented: $errorShow){
             Button("lc.common.ok".loc, action: {
             })
@@ -1521,7 +895,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
             LCHelpView(isPresent: $helpPresent)
         }
         .onAppear() {
-            configureMenuDragTracker()
             if !isViewAppeared {
                 if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
                     Task { await openWebView(urlString: webpageUrlStr) }
@@ -1538,19 +911,6 @@ struct LCAppListView : View, LCAppBannerDelegate {
             guard sharedModel.selectedTab == "apps", let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
-        }
-        .onDrop(of: [.url], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: URL.self) { url, error in
-                guard let url else { return }
-                Task {
-                    guard let urlToOpen = await webViewUrlInput.open(initVal: url.absoluteString), urlToOpen != "" else {
-                        return
-                    }
-                    await openWebView(urlString: urlToOpen)
-                }
-            }
-            return true
         }
     }
     
