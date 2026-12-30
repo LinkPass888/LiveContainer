@@ -6,12 +6,13 @@
 //  LiveContainer's LCAppGridView: a compositional-layout collection
 //  view with native drag-and-drop reordering and UIKit context menus.
 //  The fork's customizations are kept: clear background over the
-//  custom wallpaper, transparent icon-and-badge context-menu preview
-//  (clear background, visiblePath union of the icon's continuous
-//  rounded corners and the status badge circles, 1.25x zoom preview
-//  so no system platter appears), dark icons, column setting and icon
-//  sizes, bottom-right status badges (shared, JIT, 32-bit, locked;
-//  grouped with the icon in a transparent previewContainer so
+//  custom wallpaper, native context-menu preview lifting the cell's
+//  transparent previewContainer directly (previewProvider is nil and a
+//  UITargetedPreview provides the clear background, visiblePath union
+//  of the icon's continuous rounded corners and the status badge
+//  circles, so no system platter appears), dark icons, column setting
+//  and icon sizes, bottom-right status badges (shared, JIT, 32-bit,
+//  locked; grouped with the icon in the transparent previewContainer so
 //  context-menu and drag previews include them), pending-install
 //  progress placeholder, hidden-app skeleton section, full app action
 //  menu and the LCCustomSortOrder layout persistence (empty slots
@@ -444,79 +445,31 @@ final class LCAppGrid: NSObject, UICollectionViewDataSource, UICollectionViewDel
             return nil
         case .pending:
             guard state.pendingPhase == .downloading else { return nil }
-            let icon = (collectionView.cellForItem(at: indexPath) as? LCAppPendingCell)?.iconView.image
-                ?? UIImage(named: "DefaultIcon")
-            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: nil, iconSide: currentIconSide()) { [weak self] in
+            return makeContextMenuConfiguration(identifier: indexPath) { [weak self] in
                 self?.cancelDownloadMenu() ?? UIMenu()
             }
         case .app(let model):
-            let cell = collectionView.cellForItem(at: indexPath) as? LCAppIconCell
             if model === state.overlayTarget {
                 guard state.pendingPhase == .downloading else { return nil }
-                let icon = cell?.iconView.image
-                return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: cell, iconSide: currentIconSide()) { [weak self] in
+                return makeContextMenuConfiguration(identifier: indexPath) { [weak self] in
                     self?.cancelDownloadMenu() ?? UIMenu()
                 }
             }
-            let icon = model.appInfo.iconIsDarkIcon(state.darkIcon)
-            return makeContextMenuConfiguration(identifier: indexPath, icon: icon, previewCell: cell, iconSide: currentIconSide()) { [weak self] in
+            return makeContextMenuConfiguration(identifier: indexPath) { [weak self] in
                 self?.callbacks.menu(model) ?? UIMenu()
             }
         }
     }
 
-    /// Transparent margin (in displayed preview points) kept around the
-    /// snapshot inside the previewProvider container. iOS wraps the
-    /// provided view in a continuous-rounded-corner container; the
-    /// bottom-right status badges touch the snapshot's corner, so without
-    /// this margin the corner mask slices a curved bite out of them.
-    private static let previewCornerInset: CGFloat = 14
-
-    private func makeContextMenuConfiguration(identifier: IndexPath, icon: UIImage?,
-                                              previewCell: LCAppIconCell?, iconSide: CGFloat,
+    /// No previewProvider: UIKit lifts the live cell view supplied by
+    /// `targetedPreview(for:in:)` directly, avoiding the translucent
+    /// platter and rounded-corner snapshot the system draws around a
+    /// previewProvider view controller.
+    private func makeContextMenuConfiguration(identifier: IndexPath,
                                               menu: @escaping () -> UIMenu) -> UIContextMenuConfiguration {
-        let previewSize = iconSide * 1.25
-        let previewSnapshot = previewCell?.makePreviewSnapshot(zoom: 1.25)
         return UIContextMenuConfiguration(
             identifier: identifier as NSIndexPath,
-            previewProvider: {
-                let controller = UIViewController()
-                if let previewSnapshot {
-                    // The snapshot already contains the rounded icon,
-                    // status badges and any progress overlay on a
-                    // transparent background. Host it inside a clear
-                    // container with a transparent safe margin so the
-                    // system's corner mask on the preview container only
-                    // trims empty space and never reaches the protruding
-                    // badge circles.
-                    let inset = Self.previewCornerInset
-                    let contentSize = CGSize(width: previewSnapshot.size.width * 1.25 + inset * 2,
-                                             height: previewSnapshot.size.height * 1.25 + inset * 2)
-                    let container = UIView(frame: CGRect(origin: .zero, size: contentSize))
-                    container.backgroundColor = .clear
-                    container.isOpaque = false
-                    container.clipsToBounds = false
-                    let imageView = UIImageView(image: previewSnapshot)
-                    imageView.frame = container.bounds.insetBy(dx: inset, dy: inset)
-                    imageView.contentMode = .scaleAspectFit
-                    imageView.backgroundColor = .clear
-                    imageView.isOpaque = false
-                    imageView.clipsToBounds = false
-                    container.addSubview(imageView)
-                    controller.view = container
-                    controller.preferredContentSize = contentSize
-                } else {
-                    let imageView = UIImageView(image: icon)
-                    imageView.contentMode = .scaleAspectFit
-                    imageView.backgroundColor = .clear
-                    imageView.layer.cornerRadius = previewSize * IconImageView.cornerRadiusRatio
-                    imageView.layer.cornerCurve = .continuous
-                    imageView.clipsToBounds = true
-                    controller.view = imageView
-                    controller.preferredContentSize = CGSize(width: previewSize, height: previewSize)
-                }
-                return controller
-            },
+            previewProvider: nil,
             actionProvider: { _ in menu() }
         )
     }
@@ -981,25 +934,6 @@ final class LCAppIconCell: UICollectionViewCell {
             guard rect.width > 0, rect.height > 0 else { continue }
             path.append(UIBezierPath(ovalIn: rect))
         }
-    }
-
-    /// Flattened snapshot of the icon, badges and progress overlay on a
-    /// transparent background, rendered at `zoom` times the display
-    /// scale so the enlarged context-menu preview stays sharp.
-    func makePreviewSnapshot(zoom: CGFloat = 1.25) -> UIImage? {
-        guard previewContainer.window != nil,
-              previewContainer.bounds.width > 0,
-              previewContainer.bounds.height > 0 else { return nil }
-        let displayScale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
-        let format = UIGraphicsImageRendererFormat.preferred()
-        format.opaque = false
-        format.scale = max(1, displayScale > 0 ? displayScale : 3) * zoom
-        let renderer = UIGraphicsImageRenderer(bounds: previewContainer.bounds, format: format)
-        var complete = false
-        let image = renderer.image { _ in
-            complete = previewContainer.drawHierarchy(in: previewContainer.bounds, afterScreenUpdates: false)
-        }
-        return complete ? image : nil
     }
 
     override var isHighlighted: Bool {
