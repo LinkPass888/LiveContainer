@@ -501,7 +501,7 @@ final class LCAppMenuDragTracker: NSObject, ObservableObject, UIGestureRecognize
                     return
                 }
                 isDraggingFromMenu = true
-                source.interaction?.dismissMenu(animated: true)
+                source.interaction?.dismissMenu()
                 onDragBegan?(source.app, location)
             } else {
                 onDragMoved?(location)
